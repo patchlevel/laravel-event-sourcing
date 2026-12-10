@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "fcf396fd143b781bad303266f9cdc1a9",
+    "content-hash": "567824a9cfb78ab62b0dee68f1ef5a80",
     "packages": [
         {
             "name": "brick/math",
@@ -2813,16 +2813,16 @@
         },
         {
             "name": "patchlevel/event-sourcing",
-            "version": "3.22.1",
+            "version": "3.23.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/patchlevel/event-sourcing.git",
-                "reference": "809e5641b1d2caf575fbddc5d0a988055af0aaf1"
+                "reference": "6ea94b47b022a6eed559fa9477c1f7aa2ce92a75"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/patchlevel/event-sourcing/zipball/809e5641b1d2caf575fbddc5d0a988055af0aaf1",
-                "reference": "809e5641b1d2caf575fbddc5d0a988055af0aaf1",
+                "url": "https://api.github.com/repos/patchlevel/event-sourcing/zipball/6ea94b47b022a6eed559fa9477c1f7aa2ce92a75",
+                "reference": "6ea94b47b022a6eed559fa9477c1f7aa2ce92a75",
                 "shasum": ""
             },
             "require": {
@@ -2830,7 +2830,7 @@
                 "doctrine/migrations": "^3.3.2",
                 "patchlevel/hydrator": "^1.8.0",
                 "patchlevel/worker": "^1.4.0",
-                "php": "~8.2.0 || ~8.3.0 || ~8.4.0 || ~8.5.0",
+                "php": "~8.3.0 || ~8.4.0 || ~8.5.0 || ~8.6.0",
                 "psr/cache": "^2.0.0 || ^3.0.0",
                 "psr/clock": "^1.0",
                 "psr/container": "^2.0",
@@ -2844,7 +2844,7 @@
             },
             "require-dev": {
                 "doctrine/orm": "^2.18.0 || ^3.0.0",
-                "ext-pdo_sqlite": "~8.2.0 || ~8.3.0 || ~8.4.0 || ~8.5.0",
+                "ext-pdo_sqlite": "~8.3.0 || ~8.4.0 || ~8.5.0 || ~8.6.0",
                 "infection/infection": "^0.32.0",
                 "league/commonmark": "^2.6.1",
                 "patchlevel/coding-standard": "^1.3.0",
@@ -2901,28 +2901,28 @@
             ],
             "support": {
                 "issues": "https://github.com/patchlevel/event-sourcing/issues",
-                "source": "https://github.com/patchlevel/event-sourcing/tree/3.22.1"
+                "source": "https://github.com/patchlevel/event-sourcing/tree/3.23.0"
             },
-            "time": "2026-10-07T10:28:14+00:00",
-            "published-time": "2026-10-07T10:29:11+00:00"
+            "time": "2026-12-10T15:43:06+00:00",
+            "published-time": "2026-12-10T15:46:52+00:00"
         },
         {
             "name": "patchlevel/hydrator",
-            "version": "1.24.4",
+            "version": "1.25.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/patchlevel/hydrator.git",
-                "reference": "25b84e573171ddbd8caae3b4811a47128e64f5a5"
+                "reference": "a5ac2c887c4e519753ca1d3ac87d38210011fa0c"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/patchlevel/hydrator/zipball/25b84e573171ddbd8caae3b4811a47128e64f5a5",
-                "reference": "25b84e573171ddbd8caae3b4811a47128e64f5a5",
+                "url": "https://api.github.com/repos/patchlevel/hydrator/zipball/a5ac2c887c4e519753ca1d3ac87d38210011fa0c",
+                "reference": "a5ac2c887c4e519753ca1d3ac87d38210011fa0c",
                 "shasum": ""
             },
             "require": {
                 "ext-openssl": "*",
-                "php": "~8.2.0 || ~8.3.0 || ~8.4.0 || ~8.5.0",
+                "php": "~8.3.0 || ~8.4.0 || ~8.5.0 || ~8.6.0",
                 "psr/cache": "^2.0.0 || ^3.0.0",
                 "psr/simple-cache": "^2.0.0 || ^3.0.0",
                 "symfony/event-dispatcher": "^5.4.29 || ^6.4.0 || ^7.0.0 || ^8.0.0",
@@ -2967,27 +2967,27 @@
             ],
             "support": {
                 "issues": "https://github.com/patchlevel/hydrator/issues",
-                "source": "https://github.com/patchlevel/hydrator/tree/1.24.4"
+                "source": "https://github.com/patchlevel/hydrator/tree/1.25.0"
             },
-            "time": "2026-11-06T20:37:21+00:00",
-            "published-time": "2026-11-07T10:12:58+00:00"
+            "time": "2026-12-10T12:01:18+00:00",
+            "published-time": "2026-12-10T12:07:59+00:00"
         },
         {
             "name": "patchlevel/worker",
-            "version": "1.7.0",
+            "version": "1.8.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/patchlevel/worker.git",
-                "reference": "100b0b2b960c8cd32a6e5a717777d56d81791425"
+                "reference": "aa35e683578a91700025077a6126a068a43b5b77"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/patchlevel/worker/zipball/100b0b2b960c8cd32a6e5a717777d56d81791425",
-                "reference": "100b0b2b960c8cd32a6e5a717777d56d81791425",
+                "url": "https://api.github.com/repos/patchlevel/worker/zipball/aa35e683578a91700025077a6126a068a43b5b77",
+                "reference": "aa35e683578a91700025077a6126a068a43b5b77",
                 "shasum": ""
             },
             "require": {
-                "php": "~8.2.0 || ~8.3.0 || ~8.4.0  || ~8.5.0",
+                "php": "~8.3.0 || ~8.4.0 || ~8.5.0 || ~8.6.0",
                 "psr/clock": "^1.0",
                 "psr/log": "^1.1 || ^2.0 || ^3.0",
                 "symfony/event-dispatcher": "^5.4.26 || ^6.4.0 || ^7.0.0 || ^8.0.0"
@@ -3034,10 +3034,10 @@
             ],
             "support": {
                 "issues": "https://github.com/patchlevel/worker/issues",
-                "source": "https://github.com/patchlevel/worker/tree/1.7.0"
+                "source": "https://github.com/patchlevel/worker/tree/1.8.0"
             },
-            "time": "2026-10-05T07:23:26+00:00",
-            "published-time": "2026-10-05T07:24:55+00:00"
+            "time": "2026-12-10T12:06:58+00:00",
+            "published-time": "2026-12-10T12:07:32+00:00"
         },
         {
             "name": "phpoption/phpoption",
@@ -13369,7 +13369,7 @@
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {
-        "php": "~8.3.0 || ~8.4.0 || ~8.5.0"
+        "php": "~8.3.0 || ~8.4.0 || ~8.5.0 || ~8.6.0"
     },
     "platform-dev": {
         "ext-pdo_sqlite": "*"
