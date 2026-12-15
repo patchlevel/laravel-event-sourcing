@@ -8,6 +8,8 @@ use DateInterval;
 use DateTimeImmutable;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
+use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
+use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
@@ -137,10 +139,12 @@ use Patchlevel\Hydrator\Hydrator;
 use Patchlevel\Hydrator\Metadata\AttributeMetadataFactory;
 use Patchlevel\Hydrator\MetadataHydrator;
 use Patchlevel\Hydrator\StackHydratorBuilder;
+use Patchlevel\LaravelEventSourcing\CommandBus\QueueCommandBus;
 use Patchlevel\LaravelEventSourcing\Console\CacheClearCommand;
 use Patchlevel\LaravelEventSourcing\Console\CacheCommand;
 use Patchlevel\LaravelEventSourcing\Cryptography\ExtensionIlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
+use Patchlevel\LaravelEventSourcing\EventBus\IlluminateEventBus;
 use Patchlevel\LaravelEventSourcing\Middleware\AutoSetupMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\SubscriptionRebuildAfterFileChangeMiddleware;
@@ -301,14 +305,54 @@ class EventSourcingServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->app->singleton(
-            CommandBus::class,
-            static fn ($app) => new InstantRetryCommandBus(
-                new SyncCommandBus(app(AggregateHandlerProvider::class)),
+        // bound separately, the queued bus must not be asked for the commands it pushed itself
+        $this->app->singleton(SyncCommandBus::class, static function () {
+            return new SyncCommandBus(app(AggregateHandlerProvider::class));
+        });
+
+        // the bus of the worker: a queued command is handled in its process, with the instant retry
+        $this->app->singleton(InstantRetryCommandBus::class, static function () {
+            return new InstantRetryCommandBus(
+                app(SyncCommandBus::class),
                 config('event-sourcing.command_bus.instant_retry.max_retries'),
                 config('event-sourcing.command_bus.instant_retry.exceptions'),
-            ),
-        );
+            );
+        });
+
+        $this->app->singleton(CommandBus::class, static function () {
+            // `mergeConfigFrom()` merges only the first level, so a config file that was published
+            // before the type option existed has no type at all and keeps the bus it had.
+            /** @var string $type */
+            $type = config('event-sourcing.command_bus.type') ?? 'default';
+            $queue = (bool)config('event-sourcing.command_bus.queue.enabled');
+
+            $commandBus = match ($type) {
+                'default' => $queue
+                    ? new QueueCommandBus(
+                        app(SyncCommandBus::class),
+                        app(AggregateHandlerProvider::class),
+                        app(QueueFactory::class),
+                        config('event-sourcing.command_bus.queue.connection'),
+                        config('event-sourcing.command_bus.queue.queue'),
+                        app('log'),
+                    )
+                    : app(SyncCommandBus::class),
+                'custom' => self::customService('command_bus', CommandBus::class),
+                default => throw new InvalidArgumentException(
+                    sprintf('Command bus type "%s" is not supported.', $type),
+                ),
+            };
+
+            if ($queue && $type !== 'default') {
+                throw new InvalidArgumentException('The command bus queue is only supported for the default type.');
+            }
+
+            return new InstantRetryCommandBus(
+                $commandBus,
+                config('event-sourcing.command_bus.instant_retry.max_retries'),
+                config('event-sourcing.command_bus.instant_retry.exceptions'),
+            );
+        });
     }
 
     private function registerQueryBus(): void
@@ -317,13 +361,54 @@ class EventSourcingServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->app->singleton(
-            QueryBus::class,
-            static fn ($app) => new SyncQueryBus(
-                new ServiceHandlerProvider($app->tagged('event_sourcing.subscriber')),
-                app('log'),
-            ),
-        );
+        $this->app->singleton(QueryBus::class, static function () {
+            /** @var string $type */
+            $type = config('event-sourcing.query_bus.type') ?? 'default';
+
+            return match ($type) {
+                'default' => new SyncQueryBus(
+                    new ServiceHandlerProvider(app()->tagged('event_sourcing.subscriber')),
+                    app('log'),
+                ),
+                'custom' => self::customService('query_bus', QueryBus::class),
+                default => throw new InvalidArgumentException(
+                    sprintf('Query bus type "%s" is not supported.', $type),
+                ),
+            };
+        });
+    }
+
+    /**
+     * @param class-string<T> $expectedType
+     *
+     * @return T
+     *
+     * @template T of object
+     */
+    private static function customService(string $bus, string $expectedType): object
+    {
+        $service = config(sprintf('event-sourcing.%s.service', $bus));
+
+        if (!is_string($service)) {
+            throw new InvalidArgumentException(
+                sprintf('The "%s.service" option is required for the custom type.', $bus),
+            );
+        }
+
+        $instance = app($service);
+
+        if (!$instance instanceof $expectedType) {
+            throw new InvalidArgumentException(
+                sprintf(
+                    'The service "%s" configured in "%s.service" must be an instance of "%s".',
+                    $service,
+                    $bus,
+                    $expectedType,
+                ),
+            );
+        }
+
+        return $instance;
     }
 
     private function registerConnection(): void
@@ -847,10 +932,23 @@ class EventSourcingServiceProvider extends ServiceProvider
         });
 
         $this->app->singleton(EventBus::class, static function () {
-            return new DefaultEventBus(
-                app(Consumer::class),
-                app('log'),
-            );
+            /** @var string $type */
+            $type = config('event-sourcing.event_bus.type') ?? 'default';
+
+            return match ($type) {
+                'default' => new DefaultEventBus(
+                    app(Consumer::class),
+                    app('log'),
+                ),
+                'illuminate' => new IlluminateEventBus(
+                    app(EventDispatcher::class),
+                    app('log'),
+                ),
+                'custom' => self::customService('event_bus', EventBus::class),
+                default => throw new InvalidArgumentException(
+                    sprintf('Event bus type "%s" is not supported.', $type),
+                ),
+            };
         });
     }
 

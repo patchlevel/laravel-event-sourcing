@@ -244,9 +244,24 @@ return [
     | Here you can enable or disable the command bus.
     | You can also configure the command bus regarding the retries and the handlers.
     |
+    | default: Our own synchronous command bus.
+    | custom: Use a custom command bus, you need to provide a service.
+    |
+    | With the default type the commands that implement `ShouldQueue` can be pushed to a
+    | laravel queue and handled by `php artisan queue:work`. All other commands are still
+    | handled in the current process. The instant retry applies to both, a queued command
+    | that still fails after it is retried or marked as failed by the worker.
+    |
     */
     'command_bus' => [
         'enabled' => true,
+        'type' => 'default',
+        'service' => null,
+        'queue' => [
+            'enabled' => false,
+            'connection' => null,
+            'queue' => null,
+        ],
         'instant_retry' => [
             'max_retries' => 3,
             'exceptions' => [
@@ -262,9 +277,14 @@ return [
     |
     | Here you can enable or disable the query bus.
     |
+    | default: Our own synchronous query bus.
+    | custom: Use a custom query bus, you need to provide a service.
+    |
     */
     'query_bus' => [
         'enabled' => true,
+        'type' => 'default',
+        'service' => null,
     ],
 
     /*
@@ -275,9 +295,19 @@ return [
     | Here you can enable or disable the event bus.
     | The subscription engine is highly recommended to use instead of the event bus.
     |
+    | default: Our own event bus, which uses the `#[Subscribe]` attribute.
+    | illuminate: The laravel event dispatcher. Listeners are registered for the event class
+    |   and receive the event and the message.
+    | custom: Use a custom event bus, you need to provide a service.
+    |
+    | With the illuminate type listeners that implement `ShouldQueue` are handled by
+    | `php artisan queue:work`, like every other laravel listener.
+    |
     */
     'event_bus' => [
         'enabled' => false,
+        'type' => 'default',
+        'service' => null,
     ],
 
     /*

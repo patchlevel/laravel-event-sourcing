@@ -6,6 +6,7 @@ namespace Patchlevel\LaravelEventSourcing\Tests\Application;
 
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\DB;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngineCriteria;
@@ -15,6 +16,7 @@ use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Processor\SendWelcomeMailProcessor;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Projection\ProfileProjector;
 
+use function Orchestra\Testbench\default_migration_path;
 use function realpath;
 use function str_starts_with;
 use function strlen;
@@ -24,6 +26,7 @@ use function substr;
  * Uses the package like an application does after following the installation docs: the service provider
  * with the shipped config, the shipped migration, the middleware registered globally, and the default
  * laravel database connection (so `DB_URL` and `DB_CONNECTION` select the database, like in the ci).
+ * Like a fresh laravel skeleton, the queue uses the database driver.
  *
  * Tests only interact through facades, artisan and http requests, the services are never wired by hand.
  */
@@ -65,6 +68,7 @@ abstract class ApplicationTestCase extends Orchestra
             'event-sourcing.aggregates' => [__DIR__],
             'event-sourcing.events' => [__DIR__],
             'event-sourcing.subscribers' => [ProfileProjector::class, SendWelcomeMailProcessor::class],
+            ...$this->defineEventSourcingConfig(),
             ...$this->configOverrides,
         ];
 
@@ -75,9 +79,24 @@ abstract class ApplicationTestCase extends Orchestra
         $app['config']->set(self::CONFIG_KEY, $config);
     }
 
+    /**
+     * Config of the whole test class, applied on top of the shipped config.
+     *
+     * @return array<string, mixed>
+     */
+    protected function defineEventSourcingConfig(): array
+    {
+        return [];
+    }
+
     /** @param \Illuminate\Foundation\Application $app */
     protected function defineEnvironment($app): void
     {
+        $app['config']->set('queue.default', 'database');
+        // testbench swaps the default sqlite connection for its own `testing` connection,
+        // the failed jobs would end up in another in-memory database otherwise
+        $app['config']->set('queue.failed.database', $app['config']->get('database.default'));
+
         $app->make(HttpKernel::class)->pushMiddleware(EventSourcingMiddleware::class);
     }
 
@@ -123,12 +142,28 @@ abstract class ApplicationTestCase extends Orchestra
         return $subscriptions[0]->status();
     }
 
+    protected function runQueueWorker(string $queue = 'default'): void
+    {
+        $this->artisan('queue:work', ['--queue' => $queue, '--stop-when-empty' => true])->assertSuccessful();
+    }
+
+    protected function queuedJobs(string $queue = 'default'): int
+    {
+        return DB::table('jobs')->where('queue', $queue)->count();
+    }
+
     /** What a deployment does: migrate, then set up and boot the subscriptions. */
     private function installEventSourcing(): void
     {
         // `migrate:fresh` only wipes the database if a migrations table exists,
         // so tables left over by other test suites would not be dropped
         $this->artisan('db:wipe', ['--force' => true])->assertSuccessful();
+
+        // the migrations of the laravel skeleton, which include the queue tables
+        $this->artisan('migrate', [
+            '--path' => default_migration_path(),
+            '--realpath' => true,
+        ])->assertSuccessful();
 
         $this->artisan('migrate', [
             '--path' => realpath(__DIR__ . '/../../database/migrations'),
