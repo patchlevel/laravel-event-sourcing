@@ -1458,7 +1458,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $subscriberRepository = new MetadataSubscriberAccessorRepository([$subscriber]);
 
         $engine = new DefaultSubscriptionEngine(
-            $this->createMock(MessageLoader::class),
+            $this->createStub(MessageLoader::class),
             $subscriptionStore,
             $subscriberRepository,
         );
@@ -1479,7 +1479,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $newSubscriberRepository = new MetadataSubscriberAccessorRepository([$newSubscriber]);
 
         $engine = new DefaultSubscriptionEngine(
-            $this->createMock(MessageLoader::class),
+            $this->createStub(MessageLoader::class),
             $subscriptionStore,
             $newSubscriberRepository,
         );
