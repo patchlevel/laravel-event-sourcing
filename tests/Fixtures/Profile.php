@@ -28,6 +28,15 @@ class Profile extends AggregateRoot
         return $profile;
     }
 
+    #[Handle]
+    public static function createQueued(QueuedCreateProfile $command): self
+    {
+        $profile = new self();
+        $profile->recordThat(new ProfileCreated($command->id));
+
+        return $profile;
+    }
+
     #[Apply]
     protected function applyProfileCreated(ProfileCreated $event): void
     {
