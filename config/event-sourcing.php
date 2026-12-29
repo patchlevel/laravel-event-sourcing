@@ -249,8 +249,8 @@ return [
     |
     | With the default type the commands that implement `ShouldQueue` can be pushed to a
     | laravel queue and handled by `php artisan queue:work`. All other commands are still
-    | handled in the current process. The instant retry applies to both, a queued command
-    | that still fails after it is retried or marked as failed by the worker.
+    | handled in the current process. The instant retry applies only to those, a queued
+    | command that fails is retried or marked as failed by the worker.
     |
     */
     'command_bus' => [

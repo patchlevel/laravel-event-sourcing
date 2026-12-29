@@ -305,12 +305,12 @@ class EventSourcingServiceProvider extends ServiceProvider
             return;
         }
 
-        // bound separately, the queued bus must not be asked for the commands it pushed itself
+        // the bus of the worker, the queue takes care of the retries
         $this->app->singleton(SyncCommandBus::class, static function () {
             return new SyncCommandBus(app(AggregateHandlerProvider::class));
         });
 
-        // the bus of the worker: a queued command is handled in its process, with the instant retry
+        // the bus of the current process
         $this->app->singleton(InstantRetryCommandBus::class, static function () {
             return new InstantRetryCommandBus(
                 app(SyncCommandBus::class),
@@ -330,7 +330,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 throw new InvalidArgumentException('The command bus queue is only supported for the default type.');
             }
 
-            // the instant retry is always the innermost bus, the queue must not be retried around it
+            // the instant retry is only for commands handled in the current process, so it never wraps the queue
             return match ($type) {
                 'default' => $queue
                     ? new QueueCommandBus(

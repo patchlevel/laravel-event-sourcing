@@ -13,9 +13,9 @@ use Patchlevel\LaravelEventSourcing\AggregateRoot;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\ChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\CreateProfile;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\DeactivateProfile;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Command\OutdatedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedOutdatedChangeName;
-use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedRetriedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedSecretChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Events\NameChanged;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Events\ProfileCreated;
@@ -24,8 +24,6 @@ use Patchlevel\LaravelEventSourcing\Tests\Application\Events\ProfileDeactivated;
 #[Aggregate('profile')]
 final class Profile extends AggregateRoot
 {
-    /** Lets the next retried change fail once, like a concurrent write would. */
-    public static bool $outdatedOnNextRetriedChangeName = false;
     public static int $outdatedAttempts = 0;
 
     #[Id]
@@ -54,15 +52,11 @@ final class Profile extends AggregateRoot
     }
 
     #[Handle]
-    public function queuedRetriedChangeName(QueuedRetriedChangeName $command): void
+    public function outdatedChangeName(OutdatedChangeName $command): void
     {
-        if (self::$outdatedOnNextRetriedChangeName) {
-            self::$outdatedOnNextRetriedChangeName = false;
+        self::$outdatedAttempts++;
 
-            throw new AggregateOutdated(self::class, $this->id);
-        }
-
-        $this->recordThat(new NameChanged($this->id, $command->name));
+        throw new AggregateOutdated(self::class, $this->id);
     }
 
     #[Handle]

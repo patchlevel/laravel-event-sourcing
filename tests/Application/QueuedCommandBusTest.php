@@ -16,9 +16,9 @@ use Patchlevel\LaravelEventSourcing\Facade\CommandBus;
 use Patchlevel\LaravelEventSourcing\Facade\QueryBus;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\ChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\CreateProfile;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Command\OutdatedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedOutdatedChangeName;
-use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedRetriedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedSecretChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Query\QueryProfileName;
 use PHPUnit\Framework\Attributes\CoversNothing;
@@ -124,25 +124,28 @@ final class QueuedCommandBusTest extends ApplicationTestCase
         self::assertSame(0, $this->queuedJobs());
     }
 
-    public function testQueuedCommandIsInstantlyRetriedInTheWorker(): void
+    /** The queue has its own retries, the instant retry is only for the current process. */
+    public function testQueuedCommandIsNotInstantlyRetriedInTheWorker(): void
     {
         $id = ProfileId::generate();
 
         CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
 
-        Profile::$outdatedOnNextRetriedChangeName = true;
+        Profile::$outdatedAttempts = 0;
 
-        CommandBus::dispatch(new QueuedRetriedChangeName($id, 'Jane'));
+        CommandBus::dispatch(new QueuedOutdatedChangeName($id));
 
         $this->runQueueWorker();
 
-        self::assertFalse(Profile::$outdatedOnNextRetriedChangeName, 'the first attempt failed');
-        self::assertSame(0, DB::table('failed_jobs')->count());
-        self::assertSame('Jane', Profile::load($id)->name());
+        self::assertSame(1, Profile::$outdatedAttempts);
+        self::assertStringContainsString(
+            AggregateOutdated::class,
+            DB::table('failed_jobs')->sole()->exception,
+        );
     }
 
-    /** The sync connection runs the job while it is pushed, the retry must not be applied around it again. */
-    public function testQueuedCommandIsNotRetriedTwiceWithTheSyncConnection(): void
+    /** The sync connection runs the job while it is pushed, the instant retry must not wrap it. */
+    public function testQueuedCommandIsNotInstantlyRetriedWithTheSyncConnection(): void
     {
         $this->reloadApplicationWithConfig(['event-sourcing.command_bus.queue.connection' => 'sync']);
 
@@ -154,6 +157,24 @@ final class QueuedCommandBusTest extends ApplicationTestCase
 
         try {
             CommandBus::dispatch(new QueuedOutdatedChangeName($id));
+            self::fail('AggregateOutdated expected');
+        } catch (AggregateOutdated) {
+            // expected
+        }
+
+        self::assertSame(1, Profile::$outdatedAttempts);
+    }
+
+    public function testCommandIsInstantlyRetriedInTheCurrentProcess(): void
+    {
+        $id = ProfileId::generate();
+
+        CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
+
+        Profile::$outdatedAttempts = 0;
+
+        try {
+            CommandBus::dispatch(new OutdatedChangeName($id));
             self::fail('AggregateOutdated expected');
         } catch (AggregateOutdated) {
             // expected

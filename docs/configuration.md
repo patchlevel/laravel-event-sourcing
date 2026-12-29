@@ -593,9 +593,9 @@ so the command and everything it holds has to be serializable.
 :::
 
 :::note
-The [instant retry](#instant-retry) applies to queued commands as well, the worker retries them in its own process.
-A command that still fails after it is up to the worker: configure the retries and failures of the job
-with `--tries` and `--backoff`, on the queue connection or on the command.
+The [instant retry](#instant-retry) does not apply to queued commands. It only prevents the race in a synchronous
+process, a queue has better options for that: configure the retries and failures of the job with `--tries` and
+`--backoff` or on the command.
 :::
 
 The command is configured like any other laravel job, its options win over the config and the worker.
@@ -700,11 +700,11 @@ return [
 
 If multiple workers handle commands for the same aggregate at the same time, only one of them can store its events.
 The others fail with `AggregateOutdated`. Nothing was stored in this case, so they can safely be retried.
-Mark these commands with the `#[InstantRetry]` attribute, it is not applied without it.
+Set `tries` and `backoff` for these commands, the worker tries a job only once by default.
 
 :::tip
-With many commands for the same aggregate the instant retries can be used up as well. Set `tries` and `backoff` for these
-commands, or put them on a queue of their own that is handled by a single worker.
+With many commands for the same aggregate you can also put them on a queue of their own that is handled by a single
+worker, then there is no conflict between them.
 :::
 
 ### Custom Command Bus
@@ -727,6 +727,7 @@ return [
 
 You can define the default instant retry configuration for the command bus.
 This will be used if you don't define a retry configuration for a specific command.
+It only applies to commands that are handled in the current process, not to [queued commands](#queued-commands).
 
 ```php
 use Patchlevel\EventSourcing\Repository\AggregateOutdated;

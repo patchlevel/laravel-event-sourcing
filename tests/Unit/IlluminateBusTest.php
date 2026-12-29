@@ -24,6 +24,7 @@ use Patchlevel\EventSourcing\CommandBus\HandlerNotFound;
 use Patchlevel\EventSourcing\CommandBus\HandlerProvider;
 use Patchlevel\EventSourcing\CommandBus\InstantRetryCommandBus;
 use Patchlevel\EventSourcing\CommandBus\MultipleHandlersFound;
+use Patchlevel\EventSourcing\CommandBus\SyncCommandBus;
 use Patchlevel\EventSourcing\EventBus\DefaultEventBus;
 use Patchlevel\EventSourcing\EventBus\EventBus;
 use Patchlevel\EventSourcing\Message\Message;
@@ -372,7 +373,7 @@ final class IlluminateBusTest extends TestCase
 
         $id = new CustomId('1');
 
-        (new HandleCommandJob(new QueuedCreateProfile($id)))->handle($this->app->get(InstantRetryCommandBus::class));
+        (new HandleCommandJob(new QueuedCreateProfile($id)))->handle($this->app->get(SyncCommandBus::class));
 
         self::assertTrue($this->app->get(RepositoryManager::class)->get(Profile::class)->has($id));
     }

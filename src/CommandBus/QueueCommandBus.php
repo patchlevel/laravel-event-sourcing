@@ -26,8 +26,8 @@ use function iterator_to_array;
  * The handler is looked up before the command is pushed, so a command without a handler is
  * reported to the caller and does not end up as a failed job.
  *
- * The given command bus has to bring the instant retry itself. Wrapping this bus instead would retry
- * twice with the `sync` queue connection, which runs the job while it is pushed.
+ * The instant retry is only for the commands that are handled in the current process, so it belongs into
+ * the given command bus. It must not wrap this bus, the queue has its own retries.
  */
 final class QueueCommandBus implements CommandBus
 {

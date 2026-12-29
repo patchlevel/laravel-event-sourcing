@@ -18,7 +18,7 @@ use Illuminate\Queue\Attributes\Queue;
 use Illuminate\Queue\Attributes\Timeout;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Queue\InteractsWithQueue;
-use Patchlevel\EventSourcing\CommandBus\InstantRetryCommandBus;
+use Patchlevel\EventSourcing\CommandBus\SyncCommandBus;
 use ReflectionClass;
 
 use function array_merge;
@@ -36,8 +36,8 @@ use function reset;
  * The queue options of the command (e.g. `$tries` or `ShouldBeEncrypted`) are taken over, like laravel
  * does it for queued listeners. The worker and the queue only ever look at the job.
  *
- * The instant retry applies in the worker as well. A command that still fails after it is up to
- * the worker, which retries the job or marks it as failed.
+ * There is no instant retry here, it only prevents the race in a synchronous process. A command that
+ * fails is up to the worker, which retries the job or marks it as failed.
  */
 final class HandleCommandJob implements ShouldQueue
 {
@@ -95,7 +95,7 @@ final class HandleCommandJob implements ShouldQueue
      * The bus of the worker is required explicitly. Asking for the CommandBus interface would resolve
      * back to the queued bus and push the command onto the queue again.
      */
-    public function handle(InstantRetryCommandBus $commandBus): void
+    public function handle(SyncCommandBus $commandBus): void
     {
         $commandBus->dispatch($this->command);
     }
