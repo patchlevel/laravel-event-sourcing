@@ -11,12 +11,15 @@ use Illuminate\Support\Facades\Mail;
 use Patchlevel\EventSourcing\CommandBus\HandlerNotFound;
 use Patchlevel\EventSourcing\QueryBus\InvalidQueryHandler;
 use Patchlevel\EventSourcing\Repository\AggregateNotFound;
+use Patchlevel\EventSourcing\Repository\AggregateOutdated;
 use Patchlevel\LaravelEventSourcing\Facade\CommandBus;
 use Patchlevel\LaravelEventSourcing\Facade\QueryBus;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\ChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\CreateProfile;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedChangeName;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedOutdatedChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedRetriedChangeName;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Command\QueuedSecretChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Query\QueryProfileName;
 use PHPUnit\Framework\Attributes\CoversNothing;
 
@@ -135,6 +138,51 @@ final class QueuedCommandBusTest extends ApplicationTestCase
 
         self::assertFalse(Profile::$outdatedOnNextRetriedChangeName, 'the first attempt failed');
         self::assertSame(0, DB::table('failed_jobs')->count());
+        self::assertSame('Jane', Profile::load($id)->name());
+    }
+
+    /** The sync connection runs the job while it is pushed, the retry must not be applied around it again. */
+    public function testQueuedCommandIsNotRetriedTwiceWithTheSyncConnection(): void
+    {
+        $this->reloadApplicationWithConfig(['event-sourcing.command_bus.queue.connection' => 'sync']);
+
+        $id = ProfileId::generate();
+
+        CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
+
+        Profile::$outdatedAttempts = 0;
+
+        try {
+            CommandBus::dispatch(new QueuedOutdatedChangeName($id));
+            self::fail('AggregateOutdated expected');
+        } catch (AggregateOutdated) {
+            // expected
+        }
+
+        self::assertSame(4, Profile::$outdatedAttempts, 'one attempt and three retries');
+    }
+
+    public function testQueuedCommandUsesTheQueueOptionsOfTheCommand(): void
+    {
+        $id = ProfileId::generate();
+
+        CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
+
+        DB::transaction(function () use ($id): void {
+            CommandBus::dispatch(new QueuedSecretChangeName($id, 'Jane'));
+
+            self::assertSame(0, $this->queuedJobs('secret'), 'pushed after the commit');
+        });
+
+        self::assertSame(1, $this->queuedJobs('secret'));
+
+        $payload = DB::table('jobs')->value('payload');
+
+        self::assertSame(5, json_decode($payload, true, flags: JSON_THROW_ON_ERROR)['maxTries']);
+        self::assertStringNotContainsString('Jane', $payload);
+
+        $this->runQueueWorker('secret');
+
         self::assertSame('Jane', Profile::load($id)->name());
     }
 

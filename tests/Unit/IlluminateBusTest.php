@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Unit;
 
+use DateTimeImmutable;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Illuminate\Contracts\Queue\Queue as Queueing;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
@@ -35,8 +37,14 @@ use Patchlevel\LaravelEventSourcing\Tests\Fixtures\Profile;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\ProfileCreated;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\ProfileProjector;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueryFoo;
+use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueuedCommandWithAttributes;
+use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueuedCommandWithInheritedAttributes;
+use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueuedCommandWithMethods;
+use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueuedCommandWithProperties;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\QueuedCreateProfile;
 use Psr\Log\LoggerInterface;
+
+use function class_exists;
 
 final class IlluminateBusTest extends TestCase
 {
@@ -213,6 +221,118 @@ final class IlluminateBusTest extends TestCase
         $job = new HandleCommandJob(new QueuedCreateProfile(new CustomId('1')));
 
         self::assertSame(QueuedCreateProfile::class, $job->displayName());
+    }
+
+    public function testJobTakesOverThePropertiesOfTheCommand(): void
+    {
+        $job = new HandleCommandJob(new QueuedCommandWithProperties());
+
+        self::assertSame('redis', $job->connection);
+        self::assertSame('vip', $job->queue);
+        self::assertSame(60, $job->delay);
+        self::assertSame(5, $job->tries);
+        self::assertSame([1, 5], $job->backoff);
+        self::assertSame(2, $job->maxExceptions);
+        self::assertSame(30, $job->timeout);
+        self::assertTrue($job->failOnTimeout);
+        self::assertSame(1893456000, $job->retryUntil);
+        self::assertTrue($job->afterCommit);
+        self::assertTrue($job->shouldBeEncrypted);
+        self::assertSame(['property_middleware'], $job->middleware());
+    }
+
+    public function testJobTakesOverTheAttributesOfTheCommand(): void
+    {
+        if (!class_exists(Tries::class)) {
+            self::markTestSkipped('The queue attributes exist since laravel 13.');
+        }
+
+        $job = new HandleCommandJob(new QueuedCommandWithAttributes());
+
+        self::assertSame('redis', $job->connection);
+        self::assertSame('vip', $job->queue);
+        self::assertSame(60, $job->delay);
+        self::assertSame(5, $job->tries);
+        self::assertSame([1, 5], $job->backoff);
+        self::assertSame(2, $job->maxExceptions);
+        self::assertSame(30, $job->timeout);
+        self::assertTrue($job->failOnTimeout);
+
+        $job = new HandleCommandJob(new QueuedCommandWithInheritedAttributes());
+
+        self::assertSame(7, $job->tries);
+        self::assertSame('vip', $job->queue);
+    }
+
+    public function testJobTakesOverTheMethodsOfTheCommand(): void
+    {
+        $job = new HandleCommandJob(new QueuedCommandWithMethods());
+
+        self::assertNull($job->delay);
+        self::assertSame(5, $job->tries);
+        self::assertSame(7, $job->backoff);
+        self::assertEquals(new DateTimeImmutable('2030-01-01'), $job->retryUntil);
+        self::assertSame(['method_middleware'], $job->middleware());
+    }
+
+    public function testJobHasNoOptionsByDefault(): void
+    {
+        $job = new HandleCommandJob(new QueuedCreateProfile(new CustomId('1')));
+
+        self::assertNull($job->connection);
+        self::assertNull($job->queue);
+        self::assertNull($job->delay);
+        self::assertNull($job->tries);
+        self::assertNull($job->backoff);
+        self::assertNull($job->maxExceptions);
+        self::assertNull($job->timeout);
+        self::assertFalse($job->failOnTimeout);
+        self::assertNull($job->retryUntil);
+        self::assertNull($job->afterCommit);
+        self::assertFalse($job->shouldBeEncrypted);
+        self::assertSame([], $job->middleware());
+    }
+
+    public function testOptionsOfTheCommandWinOverTheConfig(): void
+    {
+        $command = new QueuedCommandWithProperties();
+
+        $handlerProvider = $this->createMock(HandlerProvider::class);
+        $handlerProvider->expects(self::once())
+            ->method('handlerForCommand')
+            ->with(QueuedCommandWithProperties::class)
+            ->willReturn([
+                new HandlerDescriptor(static function (): void {
+                }),
+            ]);
+
+        $queue = $this->createMock(Queueing::class);
+        $queue->expects(self::never())->method('push');
+        $queue->expects(self::once())
+            ->method('later')
+            ->with(
+                60,
+                self::callback(static fn (HandleCommandJob $job) => $job->command === $command),
+                '',
+                'vip',
+            );
+
+        $factory = $this->createMock(QueueFactory::class);
+        $factory->expects(self::once())
+            ->method('connection')
+            ->with('redis')
+            ->willReturn($queue);
+
+        $syncCommandBus = $this->createMock(CommandBus::class);
+        $syncCommandBus->expects(self::never())->method('dispatch');
+
+        (new QueueCommandBus(
+            $syncCommandBus,
+            $handlerProvider,
+            $factory,
+            'database',
+            'commands',
+        ))->dispatch($command);
     }
 
     public function testQueuedCommandIsHandledByTheBusOfTheWorker(): void

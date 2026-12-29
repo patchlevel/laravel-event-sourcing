@@ -326,32 +326,31 @@ class EventSourcingServiceProvider extends ServiceProvider
             $type = config('event-sourcing.command_bus.type') ?? 'default';
             $queue = (bool)config('event-sourcing.command_bus.queue.enabled');
 
-            $commandBus = match ($type) {
+            if ($queue && $type === 'custom') {
+                throw new InvalidArgumentException('The command bus queue is only supported for the default type.');
+            }
+
+            // the instant retry is always the innermost bus, the queue must not be retried around it
+            return match ($type) {
                 'default' => $queue
                     ? new QueueCommandBus(
-                        app(SyncCommandBus::class),
+                        app(InstantRetryCommandBus::class),
                         app(AggregateHandlerProvider::class),
                         app(QueueFactory::class),
                         config('event-sourcing.command_bus.queue.connection'),
                         config('event-sourcing.command_bus.queue.queue'),
                         app('log'),
                     )
-                    : app(SyncCommandBus::class),
-                'custom' => self::customService('command_bus', CommandBus::class),
+                    : app(InstantRetryCommandBus::class),
+                'custom' => new InstantRetryCommandBus(
+                    self::customService('command_bus', CommandBus::class),
+                    config('event-sourcing.command_bus.instant_retry.max_retries'),
+                    config('event-sourcing.command_bus.instant_retry.exceptions'),
+                ),
                 default => throw new InvalidArgumentException(
                     sprintf('Command bus type "%s" is not supported.', $type),
                 ),
             };
-
-            if ($queue && $type !== 'default') {
-                throw new InvalidArgumentException('The command bus queue is only supported for the default type.');
-            }
-
-            return new InstantRetryCommandBus(
-                $commandBus,
-                config('event-sourcing.command_bus.instant_retry.max_retries'),
-                config('event-sourcing.command_bus.instant_retry.exceptions'),
-            );
         });
     }
 
@@ -943,6 +942,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 'illuminate' => new IlluminateEventBus(
                     app(EventDispatcher::class),
                     app('log'),
+                    app('db.transactions'),
                 ),
                 'custom' => self::customService('event_bus', EventBus::class),
                 default => throw new InvalidArgumentException(

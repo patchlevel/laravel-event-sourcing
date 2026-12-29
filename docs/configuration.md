@@ -595,7 +595,38 @@ so the command and everything it holds has to be serializable.
 :::note
 The [instant retry](#instant-retry) applies to queued commands as well, the worker retries them in its own process.
 A command that still fails after it is up to the worker: configure the retries and failures of the job
-with `--tries` and `--backoff` or on the queue connection.
+with `--tries` and `--backoff`, on the queue connection or on the command.
+:::
+
+The command is configured like any other laravel job, its options win over the config and the worker.
+
+```php
+namespace App\Profile\Domain\Command;
+
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
+use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
+use Patchlevel\EventSourcing\Attribute\Id;
+
+final class ChangeEmail implements ShouldQueueAfterCommit, ShouldBeEncrypted
+{
+    public string $queue = 'profile';
+    public int $tries = 3;
+
+    public function __construct(
+        #[Id]
+        public readonly ProfileId $id,
+        public readonly string $email,
+    ) {
+    }
+}
+```
+Supported are `connection`, `queue`, `delay`, `tries`, `backoff`, `maxExceptions`, `timeout`, `failOnTimeout`,
+`retryUntil`, `afterCommit` and `middleware`, as a property, as a method or as an attribute like `#[Tries(3)]`
+where laravel allows it, and the interfaces `ShouldQueueAfterCommit` and `ShouldBeEncrypted`.
+`ShouldBeUnique` is not supported.
+
+:::warning
+These names are reserved for the options on a queued command, so don't use them for the data of the command.
 :::
 
 The queue is only available for the default command bus.
@@ -764,6 +795,9 @@ final class SendWelcomeMail implements ShouldQueue
 }
 ```
 Connection, queue, retries and failures are configured on the listener, as laravel describes it.
+
+If the event implements `Illuminate\Contracts\Events\ShouldDispatchAfterCommit`, all its listeners are called after the
+open database transaction is committed, and not at all if it is rolled back.
 
 :::warning
 The event and the message are transported with the php serializer, so your events and headers have to be

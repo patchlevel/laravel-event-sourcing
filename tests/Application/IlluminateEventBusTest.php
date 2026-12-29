@@ -13,8 +13,10 @@ use Patchlevel\EventSourcing\Store\Header\StreamNameHeader;
 use Patchlevel\LaravelEventSourcing\Facade\CommandBus;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\ChangeName;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Command\CreateProfile;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Command\DeactivateProfile;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Events\NameChanged;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Events\ProfileCreated;
+use Patchlevel\LaravelEventSourcing\Tests\Application\Events\ProfileDeactivated;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Listener\QueuedProfileCreatedListener;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use RuntimeException;
@@ -40,6 +42,7 @@ final class IlluminateEventBusTest extends ApplicationTestCase
 
         Event::listen(ProfileCreated::class, $record);
         Event::listen(NameChanged::class, $record);
+        Event::listen(ProfileDeactivated::class, $record);
         Event::listen(ProfileCreated::class, QueuedProfileCreatedListener::class);
     }
 
@@ -117,5 +120,46 @@ final class IlluminateEventBusTest extends ApplicationTestCase
 
         self::assertSame(0, DB::table('event_store')->count());
         self::assertSame(0, $this->queuedJobs());
+    }
+
+    public function testEventIsDispatchedAfterTheCommit(): void
+    {
+        $id = ProfileId::generate();
+
+        CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
+        $this->messages = [];
+
+        try {
+            DB::transaction(static function () use ($id): void {
+                CommandBus::dispatch(new DeactivateProfile($id));
+
+                throw new RuntimeException('rollback');
+            });
+        } catch (RuntimeException) {
+            // expected
+        }
+
+        self::assertSame([], $this->messages, 'nothing is dispatched after a rollback');
+
+        DB::transaction(function () use ($id): void {
+            CommandBus::dispatch(new DeactivateProfile($id));
+
+            self::assertSame([], $this->messages);
+        });
+
+        self::assertCount(1, $this->messages);
+        self::assertInstanceOf(ProfileDeactivated::class, $this->messages[0]->event());
+        self::assertSame(2, $this->messages[0]->header(PlayheadHeader::class)->playhead);
+    }
+
+    public function testEventIsDispatchedRightAwayWithoutTransaction(): void
+    {
+        $id = ProfileId::generate();
+
+        CommandBus::dispatch(new CreateProfile($id, 'John', 'john@example.com'));
+        CommandBus::dispatch(new DeactivateProfile($id));
+
+        self::assertCount(2, $this->messages);
+        self::assertInstanceOf(ProfileDeactivated::class, $this->messages[1]->event());
     }
 }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Patchlevel\LaravelEventSourcing\CommandBus;
 
+use DateInterval;
+use DateTimeInterface;
 use Illuminate\Contracts\Queue\Factory;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Patchlevel\EventSourcing\CommandBus\CommandBus;
@@ -23,6 +25,9 @@ use function iterator_to_array;
  *
  * The handler is looked up before the command is pushed, so a command without a handler is
  * reported to the caller and does not end up as a failed job.
+ *
+ * The given command bus has to bring the instant retry itself. Wrapping this bus instead would retry
+ * twice with the `sync` queue connection, which runs the job while it is pushed.
  */
 final class QueueCommandBus implements CommandBus
 {
@@ -66,6 +71,19 @@ final class QueueCommandBus implements CommandBus
 
         $this->logger?->debug('CommandBus: push command to queue', ['command' => $command::class]);
 
-        $this->queue->connection($this->connection)->push(new HandleCommandJob($command), '', $this->queueName);
+        $job = new HandleCommandJob($command);
+        $queue = $this->queue->connection($job->connection ?? $this->connection);
+        $queueName = $job->queue ?? $this->queueName;
+
+        /** @var DateTimeInterface|DateInterval|int|null $delay */
+        $delay = $job->delay;
+
+        if ($delay === null) {
+            $queue->push($job, '', $queueName);
+
+            return;
+        }
+
+        $queue->later($delay, $job, '', $queueName);
     }
 }

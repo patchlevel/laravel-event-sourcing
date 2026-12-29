@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Patchlevel\LaravelEventSourcing\EventBus;
 
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Patchlevel\EventSourcing\EventBus\EventBus;
 use Patchlevel\EventSourcing\Message\Message;
 use Psr\Log\LoggerInterface;
@@ -19,12 +21,16 @@ use Psr\Log\LoggerInterface;
  * ```php
  * Event::listen(ProfileCreated::class, function (ProfileCreated $event, Message $message): void {});
  * ```
+ *
+ * Laravel handles `ShouldDispatchAfterCommit` only if the event itself is dispatched. It is dispatched
+ * by its name here, to pass the message as well, so the bus has to wait for the commit.
  */
 final class IlluminateEventBus implements EventBus
 {
     public function __construct(
         private readonly Dispatcher $dispatcher,
         private readonly LoggerInterface|null $logger = null,
+        private readonly DatabaseTransactionsManager|null $transactions = null,
     ) {
     }
 
@@ -35,6 +41,15 @@ final class IlluminateEventBus implements EventBus
             $event = $message->event();
 
             $this->logger?->debug('EventBus: dispatch message', ['event' => $event::class]);
+
+            if ($event instanceof ShouldDispatchAfterCommit && $this->transactions !== null) {
+                // called right away without an open transaction
+                $this->transactions->addCallback(function () use ($event, $message): void {
+                    $this->dispatcher->dispatch($event::class, [$event, $message]);
+                });
+
+                continue;
+            }
 
             $this->dispatcher->dispatch($event::class, [$event, $message]);
         }

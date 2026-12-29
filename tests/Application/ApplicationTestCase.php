@@ -16,8 +16,10 @@ use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Processor\SendWelcomeMailProcessor;
 use Patchlevel\LaravelEventSourcing\Tests\Application\Projection\ProfileProjector;
 
+use function base64_encode;
 use function Orchestra\Testbench\default_migration_path;
 use function realpath;
+use function str_repeat;
 use function str_starts_with;
 use function strlen;
 use function substr;
@@ -92,6 +94,7 @@ abstract class ApplicationTestCase extends Orchestra
     /** @param \Illuminate\Foundation\Application $app */
     protected function defineEnvironment($app): void
     {
+        $app['config']->set('app.key', 'base64:' . base64_encode(str_repeat('a', 32)));
         $app['config']->set('queue.default', 'database');
         // testbench swaps the default sqlite connection for its own `testing` connection,
         // the failed jobs would end up in another in-memory database otherwise
