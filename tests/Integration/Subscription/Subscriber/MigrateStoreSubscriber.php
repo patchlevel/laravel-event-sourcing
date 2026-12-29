@@ -6,63 +6,43 @@ namespace Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscri
 
 use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
+use Patchlevel\EventSourcing\Attribute\BatchBegin;
+use Patchlevel\EventSourcing\Attribute\BatchFlush;
+use Patchlevel\EventSourcing\Attribute\BatchState;
 use Patchlevel\EventSourcing\Attribute\Setup;
 use Patchlevel\EventSourcing\Attribute\Subscribe;
 use Patchlevel\EventSourcing\Attribute\Subscriber;
 use Patchlevel\EventSourcing\Attribute\Teardown;
 use Patchlevel\EventSourcing\Message\Message;
-use Patchlevel\EventSourcing\Message\Pipe;
-use Patchlevel\EventSourcing\Message\Translator\AggregateToStreamHeaderTranslator;
-use Patchlevel\EventSourcing\Message\Translator\Translator;
-use Patchlevel\EventSourcing\Store\StreamStore;
+use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Subscription\RunMode;
-use Patchlevel\EventSourcing\Subscription\Subscriber\BatchableSubscriber;
 
-use function count;
 
 #[Subscriber('migrate', RunMode::Once)]
-final class MigrateAggregateToStreamStoreSubscriber implements BatchableSubscriber
+final class MigrateStoreSubscriber
 {
-    /** @var list<Message> */
-    private array $messages = [];
-
-    /** @var list<Translator> */
-    private readonly array $middlewares;
-
     public function __construct(
-        private readonly StreamStore $targetStore,
+        private readonly Store $targetStore,
         private readonly Connection $connection,
     ) {
-        $this->middlewares = [new AggregateToStreamHeaderTranslator()];
+    }
+
+    #[BatchBegin]
+    public function beginBatch(): MigrateStoreBatch
+    {
+        return new MigrateStoreBatch();
     }
 
     #[Subscribe('*')]
-    public function handle(Message $message): void
+    public function handle(Message $message, #[BatchState] MigrateStoreBatch $batch): void
     {
-        $this->messages[] = $message;
+        $batch->messages[] = $message;
     }
 
-    public function beginBatch(): void
+    #[BatchFlush(afterMessages: 10_000)]
+    public function flush(MigrateStoreBatch $batch): void
     {
-        $this->messages = [];
-    }
-
-    public function commitBatch(): void
-    {
-        $pipeline = new Pipe($this->messages, ...$this->middlewares);
-        $this->messages = [];
-
-        $this->targetStore->save(...$pipeline);
-    }
-
-    public function rollbackBatch(): void
-    {
-        $this->messages = [];
-    }
-
-    public function forceCommit(): bool
-    {
-        return count($this->messages) >= 10_000;
+        $this->targetStore->save(...$batch->messages);
     }
 
     #[Setup]

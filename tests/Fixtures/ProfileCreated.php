@@ -2,8 +2,8 @@
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Fixtures;
 
-use Patchlevel\EventSourcing\Aggregate\CustomId;
 use Patchlevel\EventSourcing\Attribute\Event;
+use Patchlevel\EventSourcing\Identifier\CustomId;
 use Patchlevel\EventSourcing\Serializer\Normalizer\IdNormalizer;
 
 #[Event('profile.created')]

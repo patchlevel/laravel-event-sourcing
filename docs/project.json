@@ -19,6 +19,10 @@
     {
       "title": "Configuration",
       "file": "configuration.md"
+    },
+    {
+      "title": "Upgrade from 1.x",
+      "file": "UPGRADE-2.0.md"
     }
   ]
 }

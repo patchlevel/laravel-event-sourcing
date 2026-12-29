@@ -51,7 +51,7 @@ final class InstallationTest extends ApplicationTestCase
     {
         self::assertTrue(Schema::hasTable('event_store'));
         self::assertTrue(Schema::hasTable('subscriptions'));
-        self::assertTrue(Schema::hasTable('crypto_keys'));
+        self::assertTrue(Schema::hasTable('subscriptions_inbox'));
     }
 
     public function testDbalSchemaCommandsAreNotRegistered(): void

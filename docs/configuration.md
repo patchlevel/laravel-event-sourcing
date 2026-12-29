@@ -228,8 +228,9 @@ return [
 Following store types are available:
 
 - `illuminate_stream` *default*
+- `illuminate_taggable`
 - `dbal_stream`
-- `dbal_aggregate` *(deprecated)*
+- `dbal_taggable`
 - `in_memory`
 - `custom`
 
@@ -241,6 +242,50 @@ They only differ in the database abstraction they build on:
 
 :::note
 If you use `custom` store type, you need to set the service id under `store.service`.
+:::
+
+### Taggable Store
+
+:::experimental
+This feature is still experimental and may change in the future.
+Use it with caution.
+:::
+
+The `illuminate_taggable` and `dbal_taggable` stores also save the tags of the events.
+They are required for the [dynamic consistency boundary](#dynamic-consistency-boundary).
+
+```php
+return [
+    'store' => ['type' => 'illuminate_taggable'],
+];
+```
+The store needs an additional `tags` column.
+With the `illuminate` connection type, enable the commented out lines for the taggable store in the published migration.
+With the `dbal` connection type, the column is part of the schema.
+
+If you already have events, they have no tags and are not found by a decision.
+Create a new table with the `tags` column, move them with the [data migration](#data-migration)
+and add the tags with the `ExtractEventTagTranslator`:
+
+```php
+use Patchlevel\EventSourcing\Message\Translator\ExtractEventTagTranslator;
+
+return [
+    'store' => [
+        'type' => 'illuminate_stream',
+        'read_only' => true,
+        'options' => ['table_name' => 'event_store'],
+        'migrate_to_new_store' => [
+            'enabled' => true,
+            'type' => 'illuminate_taggable',
+            'options' => ['table_name' => 'taggable_event_store'],
+            'translators' => [ExtractEventTagTranslator::class],
+        ],
+    ],
+];
+```
+:::warning
+The read only mode is not supported by the taggable stores.
 :::
 
 ### Change table Name
@@ -262,7 +307,7 @@ If you change the table name here, you have to change it in the migration as wel
 
 ### Read Only Mode
 
-For the `illuminate_stream`, `dbal_aggregate` and `dbal_stream` store types you can activate the read only mode.
+For the `illuminate_stream` and `dbal_stream` store types you can activate the read only mode.
 Readings are possible, but if you try to write, an exception `StoreIsReadOnly` is thrown.
 
 ```php
@@ -281,15 +326,13 @@ This is useful if you have maintenance work on the event store and you want to a
 
 If you want to migrate from your current store to a new store, you can use the following configuration.
 This registers a new store and a new cli command `event-sourcing:store:migrate`.
-You can define translators to translate the old events to the new store.
-Here is an example for a migration from `dbal_aggregate` to `dbal_stream`.
+You can define translators to change the messages during the migration.
+Here is an example that moves the events to a new table.
 
 ```php
-use Patchlevel\EventSourcing\Message\Translator\AggregateToStreamHeaderTranslator;
-
 return [
     'store' => [
-        'type' => 'dbal_aggregate',
+        'type' => 'dbal_stream',
         'read_only' => true,
         'options' => ['table_name' => 'old_store'],
         'migrate_to_new_store' => [
@@ -297,7 +340,7 @@ return [
             'type' => 'dbal_stream',
             'options' => ['table_name' => 'my_stream_store'],
             'translators' => [
-                AggregateToStreamHeaderTranslator::class,
+                // App\Translator\YourTranslator::class
             ],
         ],
     ],
@@ -465,6 +508,41 @@ This works only before each http requests and not if you use the console command
 This is using the cache system to store the latest file change time. You can change the cache pool with the `cache_pool` option.
 :::
 
+### Event Emitter
+
+A subscriber can emit its own events. Enable the event emitter to inject it into your subscribers.
+
+```php
+return [
+    'subscription' => [
+        'event_emitter' => ['enabled' => true],
+    ],
+];
+```
+The events are saved in the stream `subscription_<subscriber id>`.
+The stream is deleted when the subscription is removed.
+
+:::note
+You can find out more about the event emitter [here](/docs/event-sourcing/latest/subscription#event-emitter-resolver).
+:::
+
+### Event Filtered Message Loader
+
+By default, the subscription engine loads all events, even if no subscriber is interested in them.
+With this option only the relevant events are loaded.
+
+```php
+return [
+    'subscription' => [
+        'gap_detection' => ['enabled' => false],
+        'event_filtered_message_loader' => ['enabled' => true],
+    ],
+];
+```
+:::warning
+The event filtered message loader can not be combined with the gap detection, which is enabled by default.
+:::
+
 ### Gap Detection
 
 Depending on the database you are using for the eventstore it may be happening that your subscriptions are skipping some
@@ -533,6 +611,21 @@ For now, we *do not* provide a laravel/queue integration, but we are open for su
 You can find out more about the command bus and the aggregate handlers [here](/docs/event-sourcing/latest/command-bus).
 :::
 
+### Command Handlers
+
+Aggregates are registered automatically. List other services with command handlers under `handlers`
+or tag them with `event_sourcing.command_handler`.
+
+```php
+return [
+    'command_bus' => [
+        'enabled' => true,
+        'handlers' => [
+            // App\CommandHandler\YourCommandHandler::class
+        ],
+    ],
+];
+```
 ### Instant Retry
 
 You can define the default instant retry configuration for the command bus.
@@ -540,16 +633,16 @@ This will be used if you don't define a retry configuration for a specific comma
 
 ```php
 use Patchlevel\EventSourcing\Repository\AggregateOutdated;
+use Patchlevel\EventSourcing\Store\AppendConditionNotMet;
 
 return [
-    'subscription' => [
-        'command_bus' => [
-            'enabled' => true,
-            'instant_retry' => [
-                'default_max_retries' => 3,
-                'default_exceptions' => [
-                    AggregateOutdated::class,
-                ],
+    'command_bus' => [
+        'enabled' => true,
+        'instant_retry' => [
+            'max_retries' => 3,
+            'exceptions' => [
+                AggregateOutdated::class,
+                AppendConditionNotMet::class,
             ],
         ],
     ],
@@ -574,6 +667,50 @@ For now, we *do not* provide a laravel/queue integration, but we are open for su
 
 :::note
 You can find out more about the query bus [here](/docs/event-sourcing/latest/query-bus).
+:::
+
+### Query Handlers
+
+Subscribers are registered automatically. List other services with query handlers under `handlers`
+or tag them with `event_sourcing.query_handler`.
+
+```php
+return [
+    'query_bus' => [
+        'enabled' => true,
+        'handlers' => [
+            // App\QueryHandler\YourQueryHandler::class
+        ],
+    ],
+];
+```
+## Dynamic Consistency Boundary
+
+:::experimental
+This feature is still experimental and may change in the future.
+Use it with caution.
+:::
+
+With the dynamic consistency boundary, a command handler reads its state from projections
+and appends events with a decision, without an aggregate.
+It requires a [taggable store](#taggable-store).
+
+```php
+return [
+    'store' => ['type' => 'illuminate_taggable'],
+    'dcb' => ['enabled' => true],
+    'command_bus' => [
+        'handlers' => [
+            // App\CommandHandler\YourCommandHandler::class
+        ],
+    ],
+];
+```
+The command bus passes a `Decision` to every handler parameter with this type.
+Outside of the command bus you can inject the `DecisionFactory`.
+
+:::note
+You can find out more about the dynamic consistency boundary [here](/docs/event-sourcing/latest/dynamic-consistency-boundary).
 :::
 
 ## Event Bus
@@ -614,71 +751,17 @@ final class Profile extends BasicAggregateRoot
 You can find out more about snapshots [here](/docs/event-sourcing/latest/snapshots).
 :::
 
-## Cryptography
-
-You can use the library to encrypt and decrypt sensitive data.
-For this you need to enable the crypto shredding.
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'use_encrypted_field_name' => true,
-        'fallback_to_field_name' => false,
-    ],
-];
-```
-:::tip
-You should activate `use_encrypted_field_name` to mark the fields that are encrypted.
-That allows you later to migrate not encrypted fields to encrypted fields.
-If you have already encrypted fields, you can activate `fallback_to_field_name` to use the old field name as fallback.
-:::
-
-If you want to use another algorithm, you can specify this here:
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'algorithm' => 'aes256',
-    ],
-];
-```
-The cipher keys are stored in the `crypto_keys` table.
-You can change the store implementation and the table name:
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'store' => 'illuminate', // or 'dbal'
-        'options' => ['table_name' => 'crypto_keys'],
-    ],
-];
-```
-:::note
-You can find out more about sensitive data [here](/docs/event-sourcing/latest/personal-data).
-:::
-
 ## Hydrator
 
-You can enable the extension based hydrator, which replaces the legacy metadata hydrator.
+The hydrator converts events and snapshots to arrays and back. It is built from extensions.
 
-```php
-return [
-    'hydrator' => ['enabled' => true],
-];
-```
 ### Default Lazy
 
 You can enable lazy hydration by default. This means that values are only hydrated when they are accessed.
 
 ```php
 return [
-    'hydrator' => [
-        'enabled' => true,
-        'default_lazy' => true,
-    ],
+    'hydrator' => ['default_lazy' => true],
 ];
 ```
 ### Cryptography
@@ -689,7 +772,6 @@ You can enable it and optionally choose the algorithm.
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'cryptography' => [
             'enabled' => true,
             'algorithm' => 'aes-128-gcm',
@@ -704,7 +786,6 @@ You can change the store implementation and the table name:
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'cryptography' => [
             'enabled' => true,
             'store' => 'illuminate', // or 'dbal'
@@ -713,11 +794,34 @@ return [
     ],
 ];
 ```
-:::tip
-If you switch from the [legacy cryptography](#cryptography), keep it enabled as well.
-Data it encrypted stays readable, new data is encrypted by the extension.
+:::note
+You can find out more about sensitive data [here](/docs/event-sourcing/latest/sensitive-data).
 :::
 
+### Upcasting
+
+Upcasters convert the stored data of old events. They have to implement `Patchlevel\Hydrator\Extension\Upcast\Upcaster`.
+
+```php
+use App\Upcaster\YourUpcaster;
+
+return [
+    'hydrator' => [
+        'upcasters' => [
+            'before_encoding' => [],
+            'before_transform' => [YourUpcaster::class],
+        ],
+    ],
+];
+```
+Upcasters under `before_transform` get the decrypted data, this is the right place for most of them.
+Upcasters under `before_encoding` get the data as it is stored, so sensitive data is still encrypted.
+
+Alternatively you can tag them in a service provider:
+
+```php
+$this->app->tag(YourUpcaster::class, ['event_sourcing.hydrator.upcaster.before_transform']);
+```
 ### Lifecycle
 
 You can enable the lifecycle extension to run lifecycle hooks during hydration.
@@ -725,7 +829,6 @@ You can enable the lifecycle extension to run lifecycle hooks during hydration.
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'lifecycle' => ['enabled' => true],
     ],
 ];
@@ -739,7 +842,6 @@ use App\Hydrator\YourExtension;
 
 return [
     'hydrator' => [
-        'enabled' => true,
         'extensions' => [YourExtension::class],
     ],
 ];
@@ -752,7 +854,7 @@ $this->app->tag(YourExtension::class, ['event_sourcing.hydrator.extension']);
 ### Custom Guessers
 
 A guesser picks a normalizer for a property without a normalizer attribute.
-The legacy metadata hydrator uses your own guessers before the built-in one.
+Your own guessers are used before the built-in one.
 They have to implement `Patchlevel\Hydrator\Guesser\Guesser`.
 
 ```php
@@ -769,11 +871,6 @@ Alternatively you can tag them in a service provider:
 ```php
 $this->app->tag(YourGuesser::class, ['event_sourcing.hydrator.guesser']);
 ```
-:::note
-The extension based hydrator does not use these guessers.
-Add them with an extension instead: `$builder->addGuesser(new YourGuesser())`.
-:::
-
 ## Clock
 
 The clock is used to return the current time as `DateTimeImmutable`.

@@ -12,6 +12,7 @@ use LogicException;
 use Patchlevel\EventSourcing\Clock\FrozenClock;
 use Patchlevel\EventSourcing\Subscription\RunMode;
 use Patchlevel\EventSourcing\Subscription\Status;
+use Patchlevel\EventSourcing\Subscription\Store\InboxStats;
 use Patchlevel\EventSourcing\Subscription\Store\SubscriptionAlreadyExists;
 use Patchlevel\EventSourcing\Subscription\Store\SubscriptionCriteria;
 use Patchlevel\EventSourcing\Subscription\Store\SubscriptionNotFound;
@@ -326,7 +327,7 @@ final class IlluminateSubscriptionStoreTest extends IntegrationTestCase
         $this->store->update($subscription);
 
         self::assertSame(42, $this->store->get('foo')->position());
-        self::assertSame(0, $this->store->get('bar')->position());
+        self::assertNull($this->store->get('bar')->position());
     }
 
     public function testUpdateRemovedSubscription(): void
@@ -367,7 +368,7 @@ final class IlluminateSubscriptionStoreTest extends IntegrationTestCase
 
         $this->store->add(new Subscription('foo'));
 
-        self::assertSame(0, $this->store->get('foo')->position());
+        self::assertNull($this->store->get('foo')->position());
     }
 
     public function testFindWithoutCriteria(): void
@@ -558,6 +559,7 @@ final class IlluminateSubscriptionStoreTest extends IntegrationTestCase
     {
         // the schema comes from the migration, so its table is renamed instead of created
         $this->connection->getSchemaBuilder()->rename('subscriptions', 'custom_subscriptions');
+        $this->connection->getSchemaBuilder()->rename('subscriptions_inbox', 'custom_subscriptions_inbox');
 
         $store = new IlluminateSubscriptionStore($this->connection, $this->clock, 'custom_subscriptions');
 
@@ -627,6 +629,230 @@ final class IlluminateSubscriptionStoreTest extends IntegrationTestCase
         $this->store->add(new Subscription('foo', cleanupTasks: $tasks));
 
         self::assertEquals($tasks, $this->store->get('foo')->cleanupTasks());
+    }
+
+    public function testPositionAndInboxBeyondInteger(): void
+    {
+        $main = new Subscription('foo', status: Status::Active);
+        $partition = Subscription::partition($main, 'a', 2147483647);
+
+        $this->store->add($main, $partition);
+        $this->store->addToInbox(['foo#a' => [2147483648, 2147483649, 2147483650]]);
+
+        $main->changePosition(2147483650);
+        $partition->changePosition(2147483648);
+
+        $this->store->update($main, $partition);
+
+        self::assertSame(2147483650, $this->store->get('foo')->position());
+        self::assertSame(2147483648, $this->store->get('foo#a')->position());
+        self::assertSame(
+            ['foo#a' => [2147483649, 2147483650]],
+            $this->store->inbox(['foo#a' => 2147483648], 10),
+        );
+    }
+
+    public function testFindPartitions(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 0);
+        $partition = Subscription::partition($main, 'tenant-a', 0);
+        $other = new Subscription('other');
+
+        $this->store->add($other);
+        $this->store->add($main);
+        $this->store->add($partition);
+
+        self::assertSame(
+            ['profile', 'profile#tenant-a'],
+            array_map(static fn (Subscription $s) => $s->id(), $this->store->find(new SubscriptionCriteria(ids: ['profile']))),
+            'the subscriber id includes its partitions',
+        );
+        self::assertSame(
+            ['profile#tenant-a'],
+            array_map(static fn (Subscription $s) => $s->id(), $this->store->find(new SubscriptionCriteria(ids: ['profile#tenant-a']))),
+            'a single partition can be targeted by its id',
+        );
+        self::assertSame(
+            ['other', 'profile'],
+            array_map(static fn (Subscription $s) => $s->id(), $this->store->find(new SubscriptionCriteria(partitions: false))),
+        );
+        self::assertSame(
+            ['profile#tenant-a'],
+            array_map(static fn (Subscription $s) => $s->id(), $this->store->find(new SubscriptionCriteria(partitions: true))),
+        );
+
+        $found = $this->store->get('profile#tenant-a');
+        self::assertSame('profile', $found->subscriberId());
+        self::assertSame('tenant-a', $found->partitionKey());
+    }
+
+    public function testInbox(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 0);
+        $a = Subscription::partition($main, 'a', 0);
+        $b = Subscription::partition($main, 'b', 0);
+        $this->store->add($main, $a, $b);
+
+        $this->store->addToInbox(['profile#a' => [5, 3, 9], 'profile#b' => [4]]);
+
+        self::assertSame(['profile#a' => [3, 5, 9]], $this->store->inbox(['profile#a' => -1], 10));
+        self::assertSame(['profile#a' => [5, 9]], $this->store->inbox(['profile#a' => 3], 10));
+        self::assertSame(
+            ['profile#a' => [3, 5], 'profile#b' => [4]],
+            $this->store->inbox(['profile#a' => -1, 'profile#b' => -1], 2),
+            'the limit applies to every subscription',
+        );
+        self::assertSame([], $this->store->inbox(['profile#c' => -1], 10), 'an empty inbox is left out');
+
+        $a->changePosition(5);
+        $b->changePosition(3);
+        $this->store->update($a, $b);
+
+        self::assertSame(
+            ['profile#a' => [9], 'profile#b' => [4]],
+            $this->store->inbox(['profile#a' => -1, 'profile#b' => -1], 10),
+            'updating a partition clears its inbox up to its position',
+        );
+    }
+
+    public function testInboxOfManyPartitions(): void
+    {
+        $afterIndex = [];
+        $expected = [];
+
+        for ($i = 0; $i < 150; $i++) {
+            $id = Subscription::partitionId('profile', 'k' . $i);
+            $this->store->addToInbox([$id => [1000 + $i, $i + 1]]);
+            $afterIndex[$id] = 0;
+            $expected[$id] = [$i + 1];
+        }
+
+        self::assertEquals($expected, $this->store->inbox($afterIndex, 1), 'more partitions than one query reads');
+    }
+
+    public function testPendingPartitionsOnly(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 0);
+        $this->store->add($main);
+        $this->store->add(Subscription::partition($main, 'pending', 3));
+        $this->store->add(Subscription::partition($main, 'processed', 7));
+        $this->store->add(Subscription::partition($main, 'empty', 0));
+
+        $this->store->addToInbox(['profile#pending' => [4], 'profile#processed' => [7]]);
+
+        self::assertSame(
+            ['profile', 'profile#pending'],
+            array_map(
+                static fn (Subscription $s) => $s->id(),
+                $this->store->find(new SubscriptionCriteria(pendingPartitionsOnly: true)),
+            ),
+        );
+
+        self::assertNotSame([], $this->store->claim(['profile#pending'], new SubscriptionCriteria(pendingPartitionsOnly: true)));
+        self::assertSame([], $this->store->claim(['profile#empty'], new SubscriptionCriteria(pendingPartitionsOnly: true)));
+    }
+
+    public function testRemoveAlsoRemovesTheInbox(): void
+    {
+        $partition = Subscription::partition(new Subscription('profile'), 'a', 0);
+        $this->store->add($partition);
+        $this->store->addToInbox([$partition->id() => [1, 2]]);
+
+        $this->store->remove($partition);
+        $this->store->add($partition);
+
+        self::assertSame([], $this->store->inbox([$partition->id() => -1], 10));
+    }
+
+    public function testRemoveIdlePartitions(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 10);
+        $other = new Subscription('other', status: Status::Active, position: 10);
+        $idle = Subscription::partition($main, 'idle', 1);
+        $withInbox = Subscription::partition($main, 'inbox', 1);
+        $failing = Subscription::partition($main, 'error', 1);
+        $failing->error('broken');
+        $otherIdle = Subscription::partition($other, 'idle', 1);
+        $this->store->add($main, $other, $idle, $withInbox, $failing, $otherIdle);
+        $this->store->addToInbox([$withInbox->id() => [5]]);
+
+        $this->clock->sleep(30);
+        $recent = Subscription::partition($main, 'recent', 1);
+        $this->store->add($recent);
+
+        $this->clock->sleep(40);
+
+        self::assertSame(1, $this->store->removeIdlePartitions('profile', 60, 10));
+        self::assertSame(
+            ['other', 'other#idle', 'profile', 'profile#error', 'profile#inbox', 'profile#recent'],
+            array_map(static fn (Subscription $subscription): string => $subscription->id(), $this->store->find()),
+        );
+        self::assertSame(0, $this->store->removeIdlePartitions('profile', 60, 10), 'nothing left to remove');
+    }
+
+    public function testStats(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 10);
+        $broken = Subscription::partition($main, 'broken', 3);
+        $broken->error('database down');
+
+        $this->store->add(
+            $main,
+            Subscription::partition($main, 'a', 5),
+            Subscription::partition($main, 'b', 6),
+            $broken,
+            new Subscription('other', status: Status::Paused),
+        );
+
+        $stats = $this->store->stats(new SubscriptionCriteria(ids: ['profile'], partitions: true));
+
+        self::assertEquals(['active' => 2, 'error' => 1], $stats->status);
+        self::assertSame(3, $stats->total());
+        self::assertSame([], $this->store->stats(new SubscriptionCriteria(ids: ['unknown']))->status);
+        self::assertSame(1, $this->store->stats(new SubscriptionCriteria(status: [Status::Paused]))->total());
+    }
+
+    public function testInboxStats(): void
+    {
+        $main = new Subscription('profile', status: Status::Active, position: 10);
+        $broken = Subscription::partition($main, 'broken', 3);
+        $broken->error('database down');
+
+        $this->store->add(
+            $main,
+            Subscription::partition($main, 'a', 5),
+            Subscription::partition($main, 'b', 6),
+            $broken,
+            new Subscription('other', status: Status::Paused),
+        );
+        $this->store->addToInbox([
+            'profile#a' => [6, 7],
+            'profile#b' => [6, 8],
+            'profile#broken' => [9],
+        ]);
+
+        self::assertEquals(
+            new InboxStats(4, 3),
+            $this->store->inboxStats(new SubscriptionCriteria(ids: ['profile'], partitions: true)),
+            'messages up to the position of a partition are not counted',
+        );
+        self::assertEquals(new InboxStats(1, 1), $this->store->inboxStats(new SubscriptionCriteria(status: [Status::Error])));
+        self::assertEquals(new InboxStats(), $this->store->inboxStats(new SubscriptionCriteria(ids: ['other'])));
+    }
+
+    public function testClaimAll(): void
+    {
+        $this->store->add(new Subscription('a', status: Status::Active));
+        $this->store->add(new Subscription('b', status: Status::Paused));
+        $this->store->add(new Subscription('c', status: Status::Active));
+
+        self::assertSame(
+            ['a', 'c'],
+            array_map(
+                static fn (Subscription $s) => $s->id(),
+                $this->store->claim(['a', 'b', 'c', 'unknown'], new SubscriptionCriteria(status: [Status::Active])),
+            ),
+        );
     }
 
     /**

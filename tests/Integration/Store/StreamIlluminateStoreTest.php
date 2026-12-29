@@ -6,18 +6,20 @@ namespace Patchlevel\LaravelEventSourcing\Tests\Integration\Store;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Illuminate\Database\Events\QueryExecuted;
 use Patchlevel\EventSourcing\Clock\FrozenClock;
 use Patchlevel\EventSourcing\Message\Message;
 use Patchlevel\EventSourcing\Message\Serializer\DefaultHeadersSerializer;
 use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
-use Patchlevel\EventSourcing\Store\Criteria\AggregateIdCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\ArchivedCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\Criteria;
 use Patchlevel\EventSourcing\Store\Criteria\EventIdCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\EventsCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\FromIndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\FromPlayheadCriterion;
+use Patchlevel\EventSourcing\Store\Criteria\IndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\StreamCriterion;
+use Patchlevel\EventSourcing\Store\Criteria\TagCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\ToIndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\ToPlayheadCriterion;
 use Patchlevel\EventSourcing\Store\Header\EventIdHeader;
@@ -27,7 +29,7 @@ use Patchlevel\EventSourcing\Store\Header\RecordedOnHeader;
 use Patchlevel\EventSourcing\Store\Header\StreamNameHeader;
 use Patchlevel\EventSourcing\Store\LockCouldNotBeAcquired;
 use Patchlevel\EventSourcing\Store\MissingDataForStorage;
-use Patchlevel\EventSourcing\Store\StreamStore;
+use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\UniqueConstraintViolation;
 use Patchlevel\EventSourcing\Store\UnsupportedCriterion;
 use Patchlevel\LaravelEventSourcing\Store\StreamIlluminateStore;
@@ -41,14 +43,17 @@ use Psr\Clock\ClockInterface;
 use RuntimeException;
 use Throwable;
 
+use function in_array;
 use function iterator_to_array;
+use function microtime;
 use function json_decode;
 use function sprintf;
+use function str_contains;
 
 #[CoversNothing]
 final class StreamIlluminateStoreTest extends IntegrationTestCase
 {
-    private StreamStore $store;
+    private Store $store;
 
     private ClockInterface $clock;
 
@@ -426,7 +431,7 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
 
         try {
             $stream = $this->store->load(new Criteria(new StreamCriterion('profile-b')));
-            $messages = iterator_to_array($stream);
+            $messages = iterator_to_array($stream, false);
 
             self::assertCount(1, $messages);
             self::assertSame($batchSize + 1, $messages[0]->header(IndexHeader::class)->index);
@@ -501,7 +506,7 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
         try {
             $stream = $this->store->load(new Criteria(new StreamCriterion('profile-*')));
 
-            $messages = iterator_to_array($stream);
+            $messages = iterator_to_array($stream, false);
 
             self::assertCount(2, $messages);
         } finally {
@@ -511,7 +516,7 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
         try {
             $stream = $this->store->load(new Criteria(new StreamCriterion('*-*')));
 
-            $messages = iterator_to_array($stream);
+            $messages = iterator_to_array($stream, false);
 
             self::assertCount(2, $messages);
         } finally {
@@ -595,7 +600,7 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
 
         try {
             $stream = $this->store->load();
-            $messages = iterator_to_array($stream);
+            $messages = iterator_to_array($stream, false);
 
             self::assertCount(1, $messages);
 
@@ -701,14 +706,14 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
         try {
             $stream = $this->store->load(new Criteria(new EventsCriterion(['profile.created'])));
 
-            self::assertCount(1, iterator_to_array($stream));
+            self::assertCount(1, iterator_to_array($stream, false));
         } finally {
             $stream?->close();
         }
 
         try {
             $stream = $this->store->load(new Criteria(new EventIdCriterion($eventId)));
-            $messages = iterator_to_array($stream);
+            $messages = iterator_to_array($stream, false);
 
             self::assertCount(1, $messages);
             self::assertSame($eventId, $messages[0]->header(EventIdHeader::class)->eventId);
@@ -741,7 +746,7 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
     {
         $this->expectException(UnsupportedCriterion::class);
 
-        $this->store->count(new Criteria(new AggregateIdCriterion('1')));
+        $this->store->count(new Criteria(new TagCriterion(['foo'])));
     }
 
     public function testLoadEmptyStore(): void
@@ -932,31 +937,73 @@ final class StreamIlluminateStoreTest extends IntegrationTestCase
         }
     }
 
-    public function testSubscriptionSupport(): void
+    public function testLoadWithIndexCriterion(): void
     {
-        self::assertSame($this->connection->getDriverName() === 'pgsql', $this->store->supportSubscription());
-
-        // without support both are a no-op, with support no notification arrives within the timeout
-        $this->store->setupSubscription();
-        $this->store->wait(10);
-
-        self::assertSame(0, $this->store->count());
-    }
-
-    public function testSetupSubscriptionCreatesTheNotifyTrigger(): void
-    {
-        if ($this->connection->getDriverName() !== 'pgsql') {
-            self::markTestSkipped('only postgres supports the subscription notifications');
-        }
-
-        $this->store->setupSubscription();
-        $this->store->setupSubscription();
-
-        $trigger = $this->connection->selectOne(
-            "SELECT tgname FROM pg_trigger WHERE tgname = 'notify_trigger' AND tgrelid = 'event_store'::regclass",
+        $this->store->save(
+            $this->message('profile-a', 1),
+            $this->message('profile-a', 2),
+            $this->message('profile-a', 3),
         );
 
-        self::assertNotNull($trigger);
+        self::assertSame([1, 3], $this->loadPlayheads(new Criteria(new IndexCriterion(1, 3))));
+        self::assertSame([], $this->loadPlayheads(new Criteria(new IndexCriterion())));
+    }
+
+    public function testWaitReturnsAfterTheTimeout(): void
+    {
+        // postgres only starts to listen with the first call
+        $this->store->wait(10);
+
+        $start = microtime(true);
+        $this->store->wait(200);
+
+        self::assertGreaterThan(0.15, microtime(true) - $start);
+    }
+
+    public function testWaitIsNotifiedAboutNewMessages(): void
+    {
+        if ($this->connection->getDriverName() !== 'pgsql') {
+            self::markTestSkipped('only postgres supports notifications');
+        }
+
+        $otherConnection = DatabaseManager::createConnection(forceNewConnection: true);
+
+        try {
+            $otherStore = new StreamIlluminateStore(
+                $otherConnection,
+                DefaultEventSerializer::createFromPaths([__DIR__ . '/Events']),
+            );
+
+            $this->store->wait(5000);
+            $otherStore->save($this->message('profile-a', 1));
+
+            $start = microtime(true);
+            $this->store->wait(5000);
+
+            self::assertLessThan(2.0, microtime(true) - $start);
+        } finally {
+            $otherConnection->disconnect();
+        }
+    }
+
+    public function testLockIsHeldUntilTheCommit(): void
+    {
+        if (!in_array($this->connection->getDriverName(), ['mysql', 'mariadb'], true)) {
+            self::markTestSkipped('only mysql and mariadb use a lock that is not bound to the transaction');
+        }
+
+        $levels = [];
+        $this->connection->listen(static function (QueryExecuted $query) use (&$levels): void {
+            if (!str_contains($query->sql, '_LOCK(')) {
+                return;
+            }
+
+            $levels[] = $query->connection->transactionLevel();
+        });
+
+        $this->store->save($this->message('profile-a', 1));
+
+        self::assertSame([0, 0], $levels);
     }
 
     /** @return list<int> */

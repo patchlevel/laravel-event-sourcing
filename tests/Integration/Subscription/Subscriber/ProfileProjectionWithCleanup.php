@@ -4,19 +4,21 @@ declare(strict_types=1);
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber;
 
-use Illuminate\Database\Connection;
 use Generator;
+use Illuminate\Database\Connection;
 use Illuminate\Database\Schema\Blueprint;
+use Patchlevel\EventSourcing\Attribute\BatchBegin;
+use Patchlevel\EventSourcing\Attribute\BatchFlush;
+use Patchlevel\EventSourcing\Attribute\BatchRollback;
 use Patchlevel\EventSourcing\Attribute\Cleanup;
 use Patchlevel\EventSourcing\Attribute\Projector;
 use Patchlevel\EventSourcing\Attribute\Setup;
 use Patchlevel\EventSourcing\Attribute\Subscribe;
-use Patchlevel\EventSourcing\Subscription\Subscriber\BatchableSubscriber;
 use Patchlevel\LaravelEventSourcing\Subscription\Cleanup\Illuminate\DropTableTask;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Events\ProfileCreated;
 
 #[Projector('profile_1')]
-final class ProfileProjectionWithCleanup implements BatchableSubscriber
+final class ProfileProjectionWithCleanup
 {
     private const TABLE_NAME = 'profile_1';
 
@@ -58,23 +60,21 @@ final class ProfileProjectionWithCleanup implements BatchableSubscriber
         return 'projection_' . self::TABLE_NAME;
     }
 
+    #[BatchBegin]
     public function beginBatch(): void
     {
         $this->connection->beginTransaction();
     }
 
+    #[BatchFlush]
     public function commitBatch(): void
     {
         $this->connection->commit();
     }
 
+    #[BatchRollback]
     public function rollbackBatch(): void
     {
         $this->connection->rollBack();
-    }
-
-    public function forceCommit(): bool
-    {
-        return false;
     }
 }

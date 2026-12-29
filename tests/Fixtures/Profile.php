@@ -2,11 +2,11 @@
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Fixtures;
 
-use Patchlevel\EventSourcing\Aggregate\CustomId;
 use Patchlevel\EventSourcing\Attribute\Aggregate;
 use Patchlevel\EventSourcing\Attribute\Apply;
 use Patchlevel\EventSourcing\Attribute\Handle;
 use Patchlevel\EventSourcing\Attribute\Id;
+use Patchlevel\EventSourcing\Identifier\CustomId;
 use Patchlevel\Hydrator\Hydrator;
 use Patchlevel\LaravelEventSourcing\AggregateRoot;
 

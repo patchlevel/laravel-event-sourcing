@@ -6,6 +6,8 @@ namespace Patchlevel\LaravelEventSourcing\Store;
 
 use Closure;
 use DateTimeImmutable;
+use DateTimeInterface;
+use Generator;
 use Illuminate\Database\Connection;
 use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Query\Builder;
@@ -15,7 +17,9 @@ use Patchlevel\EventSourcing\Message\HeaderNotFound;
 use Patchlevel\EventSourcing\Message\Message;
 use Patchlevel\EventSourcing\Message\Serializer\DefaultHeadersSerializer;
 use Patchlevel\EventSourcing\Message\Serializer\HeadersSerializer;
+use Patchlevel\EventSourcing\Message\Stream;
 use Patchlevel\EventSourcing\Serializer\EventSerializer;
+use Patchlevel\EventSourcing\Serializer\SerializedEvent;
 use Patchlevel\EventSourcing\Store\ArchivedHeader;
 use Patchlevel\EventSourcing\Store\Criteria\ArchivedCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\Criteria;
@@ -23,6 +27,7 @@ use Patchlevel\EventSourcing\Store\Criteria\EventIdCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\EventsCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\FromIndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\FromPlayheadCriterion;
+use Patchlevel\EventSourcing\Store\Criteria\IndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\StreamCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\ToIndexCriterion;
 use Patchlevel\EventSourcing\Store\Criteria\ToPlayheadCriterion;
@@ -31,12 +36,12 @@ use Patchlevel\EventSourcing\Store\Header\IndexHeader;
 use Patchlevel\EventSourcing\Store\Header\PlayheadHeader;
 use Patchlevel\EventSourcing\Store\Header\RecordedOnHeader;
 use Patchlevel\EventSourcing\Store\Header\StreamNameHeader;
+use Patchlevel\EventSourcing\Store\ListenableStore;
 use Patchlevel\EventSourcing\Store\LockCouldNotBeAcquired;
 use Patchlevel\EventSourcing\Store\LockCouldNotBeFreed;
 use Patchlevel\EventSourcing\Store\LockingNotImplemented;
 use Patchlevel\EventSourcing\Store\MissingDataForStorage;
-use Patchlevel\EventSourcing\Store\StreamStore;
-use Patchlevel\EventSourcing\Store\SubscriptionStore;
+use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\UniqueConstraintViolation;
 use Patchlevel\EventSourcing\Store\UnsupportedCriterion;
 use PDO;
@@ -44,20 +49,18 @@ use Pdo\Pgsql;
 use Psr\Clock\ClockInterface;
 use Ramsey\Uuid\Uuid;
 use stdClass;
+use WeakReference;
 
 use function array_filter;
 use function array_values;
-use function class_exists;
 use function count;
 use function current;
-use function explode;
 use function floor;
 use function in_array;
 use function sprintf;
 use function str_contains;
 use function str_replace;
-
-use const PHP_VERSION_ID;
+use function usleep;
 
 /**
  * @phpstan-type Row = array{
@@ -72,7 +75,7 @@ use const PHP_VERSION_ID;
  *      id?: int
  *  }
  */
-final class StreamIlluminateStore implements StreamStore, SubscriptionStore
+final class StreamIlluminateStore implements Store, ListenableStore
 {
     /**
      * PostgreSQL has a limit of 65535 parameters in a single query.
@@ -101,6 +104,9 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
 
     private bool $hasLock = false;
 
+    /** @var WeakReference<PDO>|null */
+    private WeakReference|null $listeningConnection = null;
+
     /** @param array{table_name?: string, locking?: bool, lock_id?: int, lock_timeout?: int, keep_index?: bool} $config */
     public function __construct(
         private readonly Connection $connection,
@@ -127,7 +133,7 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
         int|null $limit = null,
         int|null $offset = null,
         bool $backwards = false,
-    ): StreamIlluminateStoreStream {
+    ): Stream {
         $builder = $this->connection
             ->table($this->config['table_name'])
             ->select('*')
@@ -143,11 +149,7 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
             $builder->offset($offset);
         }
 
-        return new StreamIlluminateStoreStream(
-            $builder->cursor(),
-            $this->eventSerializer,
-            $this->headersSerializer,
-        );
+        return new Stream($this->buildGenerator($builder->cursor()));
     }
 
     public function connection(): Connection
@@ -228,6 +230,8 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
                 $this->executeSave($rows);
             }
 
+            $this->notify();
+
             if (!$this->config['keep_index'] || $this->driverName() !== 'pgsql') {
                 return;
             }
@@ -244,6 +248,20 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
     {
         if ($this->hasLock || !$this->config['locking']) {
             $this->connection->transaction($function);
+
+            return;
+        }
+
+        if ($this->driverName() === 'mariadb' || $this->driverName() === 'mysql') {
+            // GET_LOCK is bound to the session, not the transaction. It must be released after the commit,
+            // otherwise other writers can commit before this transaction is visible.
+            $this->lock();
+
+            try {
+                $this->connection->transaction($function);
+            } finally {
+                $this->unlock();
+            }
 
             return;
         }
@@ -292,63 +310,55 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
         $builder->update(['archived' => true]);
     }
 
-    public function supportSubscription(): bool
-    {
-        return $this->driverName() === 'pgsql' && class_exists(PDO::class);
-    }
-
-    public function setupSubscription(): void
-    {
-        if (!$this->supportSubscription()) {
-            return;
-        }
-
-        $functionName = $this->createTriggerFunctionName();
-
-        $this->connection->statement(sprintf(
-            <<<'SQL'
-                CREATE OR REPLACE FUNCTION %1$s() RETURNS TRIGGER AS $$
-                    BEGIN
-                        PERFORM pg_notify('%2$s', NEW.stream::text);
-                        RETURN NEW;
-                    END;
-                $$ LANGUAGE plpgsql;
-                SQL,
-            $functionName,
-            $this->tableName(),
-        ));
-
-        $this->connection->statement(sprintf(
-            'DROP TRIGGER IF EXISTS notify_trigger ON %s;',
-            $this->tableName(),
-        ));
-
-        $this->connection->statement(sprintf(
-            'CREATE TRIGGER notify_trigger AFTER INSERT OR UPDATE ON %1$s FOR EACH ROW EXECUTE PROCEDURE %2$s();',
-            $this->tableName(),
-            $functionName,
-        ));
-    }
-
     public function wait(int $timeoutMilliseconds): void
     {
-        if (!$this->supportSubscription()) {
-            return;
-        }
-
-        $this->connection->statement(sprintf('LISTEN "%s"', $this->tableName()));
-
-        if (PHP_VERSION_ID >= 80400) {
-            /** @var Pgsql $nativeConnection */
-            $nativeConnection = $this->connection->getPdo();
-            $nativeConnection->getNotify(PDO::FETCH_ASSOC, $timeoutMilliseconds);
+        if ($this->driverName() !== 'pgsql') {
+            usleep($timeoutMilliseconds * 1000);
 
             return;
         }
 
-        /** @var PDO $nativeConnection */
         $nativeConnection = $this->connection->getPdo();
-        $nativeConnection->pgsqlGetNotify(PDO::FETCH_ASSOC, $timeoutMilliseconds);
+
+        // LISTEN only receives notifications sent after it was executed. Events committed before
+        // would be missed, so the first call returns immediately and lets the caller load them first.
+        // The native connection is compared to listen again after a reconnect.
+        if ($this->listeningConnection?->get() !== $nativeConnection) {
+            $this->connection->statement(sprintf('LISTEN "%s"', $this->tableName()));
+            $this->listeningConnection = WeakReference::create($nativeConnection);
+
+            return;
+        }
+
+        if (!$this->receiveNotification($nativeConnection, $timeoutMilliseconds)) {
+            return;
+        }
+
+        // The caller loads all new events anyway, so queued notifications can be discarded.
+        do {
+            $received = $this->receiveNotification($nativeConnection, 0);
+        } while ($received);
+    }
+
+    private function receiveNotification(PDO $nativeConnection, int $timeoutMilliseconds): bool
+    {
+        if ($nativeConnection instanceof Pgsql) {
+            return $nativeConnection->getNotify(PDO::FETCH_ASSOC, $timeoutMilliseconds) !== false;
+        }
+
+        /** @var array<string, mixed>|false $notification the stub is missing the false return type */
+        $notification = $nativeConnection->pgsqlGetNotify(PDO::FETCH_ASSOC, $timeoutMilliseconds);
+
+        return $notification !== false;
+    }
+
+    private function notify(): void
+    {
+        if ($this->driverName() !== 'pgsql') {
+            return;
+        }
+
+        $this->connection->statement(sprintf('NOTIFY "%s"', $this->tableName()));
     }
 
     /**
@@ -422,6 +432,9 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
                     break;
                 case ToIndexCriterion::class:
                     $builder->where('id', '<', $criterion->toIndex);
+                    break;
+                case IndexCriterion::class:
+                    $builder->whereIn('id', $criterion->indices);
                     break;
                 case EventsCriterion::class:
                     $builder->whereIn('event_name', $criterion->events);
@@ -551,17 +564,6 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
         return (int)$value;
     }
 
-    private function createTriggerFunctionName(): string
-    {
-        $tableConfig = explode('.', $this->tableName());
-
-        if (count($tableConfig) === 1) {
-            return sprintf('notify_%s', $tableConfig[0]);
-        }
-
-        return sprintf('%s.notify_%s', $tableConfig[0], $tableConfig[1]);
-    }
-
     /**
      * The query builder prefixes the table itself, raw statements have to do it on their own.
      */
@@ -586,5 +588,52 @@ final class StreamIlluminateStore implements StreamStore, SubscriptionStore
         }
 
         return $this->connection instanceof MySqlConnection && $this->connection->isMaria();
+    }
+
+    /**
+     * @param iterable<object> $rows
+     *
+     * @return Generator<int, Message>
+     */
+    private function buildGenerator(iterable $rows): Generator
+    {
+        foreach ($rows as $row) {
+            /** @var array{id: int|string, stream: string, playhead: positive-int|numeric-string|null, event_id: string, event_name: string, event_payload: string, recorded_on: string|DateTimeInterface, archived: bool|int|string, custom_headers: string} $data */
+            $data = (array)$row;
+
+            /** @var positive-int $index */
+            $index = (int)$data['id'];
+
+            $message = Message::create($this->eventSerializer->deserialize(new SerializedEvent(
+                $data['event_name'],
+                $data['event_payload'],
+            )))
+                ->withHeader(new IndexHeader($index))
+                ->withHeader(new StreamNameHeader($data['stream']))
+                ->withHeader(new RecordedOnHeader($this->parseRecordedOn($data['recorded_on'])))
+                ->withHeader(new EventIdHeader($data['event_id']));
+
+            if ($data['playhead'] !== null) {
+                /** @var positive-int $playhead */
+                $playhead = (int)$data['playhead'];
+
+                $message = $message->withHeader(new PlayheadHeader($playhead));
+            }
+
+            if ($data['archived']) {
+                $message = $message->withHeader(new ArchivedHeader());
+            }
+
+            yield $index => $message->withHeaders($this->headersSerializer->deserialize($data['custom_headers']));
+        }
+    }
+
+    private function parseRecordedOn(string|DateTimeInterface $recordedOn): DateTimeImmutable
+    {
+        if ($recordedOn instanceof DateTimeInterface) {
+            return DateTimeImmutable::createFromInterface($recordedOn);
+        }
+
+        return new DateTimeImmutable($recordedOn);
     }
 }

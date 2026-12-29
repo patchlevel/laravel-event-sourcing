@@ -94,9 +94,9 @@ abstract class TestCase extends Orchestra
     {
         $this->resetApplicationWithConfig([
             'event-sourcing.connection.type' => 'dbal',
-            'event-sourcing.store.type' => 'dbal_aggregate',
+            'event-sourcing.store.type' => 'dbal_stream',
             'event-sourcing.subscription.store.type' => 'dbal',
-            'event-sourcing.cryptography.store' => 'dbal',
+            'event-sourcing.hydrator.cryptography.store' => 'dbal',
         ]);
     }
 }

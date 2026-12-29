@@ -18,12 +18,12 @@ final class DummyGuesser implements Guesser
         }
 
         return new class implements Normalizer {
-            public function normalize(mixed $value): mixed
+            public function normalize(mixed $value, array $context): mixed
             {
                 return $value instanceof HydratorAddress ? $value->city : null;
             }
 
-            public function denormalize(mixed $value): mixed
+            public function denormalize(mixed $value, array $context): mixed
             {
                 return new HydratorAddress((string)$value);
             }

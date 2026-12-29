@@ -17,8 +17,8 @@ A hotel can be created with a `name` and an `id`:
 ```php
 namespace App\Events;
 
-use Patchlevel\EventSourcing\Aggregate\Uuid;
 use Patchlevel\EventSourcing\Attribute\Event;
+use Patchlevel\EventSourcing\Identifier\Uuid;
 
 #[Event('hotel.created')]
 final class HotelCreated
@@ -36,11 +36,13 @@ A guest can check in by `name`:
 namespace App\Events;
 
 use Patchlevel\EventSourcing\Attribute\Event;
+use Patchlevel\EventSourcing\Identifier\Uuid;
 
 #[Event('hotel.guest_is_checked_in')]
 final class GuestIsCheckedIn
 {
     public function __construct(
+        public readonly Uuid $hotelId,
         public readonly string $guestName,
     ) {
     }
@@ -52,11 +54,13 @@ And also check out again:
 namespace App\Events;
 
 use Patchlevel\EventSourcing\Attribute\Event;
+use Patchlevel\EventSourcing\Identifier\Uuid;
 
 #[Event('hotel.guest_is_checked_out')]
 final class GuestIsCheckedOut
 {
     public function __construct(
+        public readonly Uuid $hotelId,
         public readonly string $guestName,
     ) {
     }
@@ -80,10 +84,10 @@ namespace App\Models;
 use App\Events\GuestIsCheckedIn;
 use App\Events\GuestIsCheckedOut;
 use App\Events\HotelCreated;
-use Patchlevel\EventSourcing\Aggregate\Uuid;
 use Patchlevel\EventSourcing\Attribute\Aggregate;
 use Patchlevel\EventSourcing\Attribute\Apply;
 use Patchlevel\EventSourcing\Attribute\Id;
+use Patchlevel\EventSourcing\Identifier\Uuid;
 use Patchlevel\LaravelEventSourcing\AggregateRoot;
 
 use function array_filter;
@@ -125,7 +129,7 @@ final class Hotel extends AggregateRoot
             throw new RuntimeException(sprintf('Guest %s is already checked in', $guestName));
         }
 
-        $this->recordThat(new GuestIsCheckedIn($guestName));
+        $this->recordThat(new GuestIsCheckedIn($this->id, $guestName));
     }
 
     public function checkOut(string $guestName): void
@@ -134,7 +138,7 @@ final class Hotel extends AggregateRoot
             throw new RuntimeException(sprintf('Guest %s is not checked in', $guestName));
         }
 
-        $this->recordThat(new GuestIsCheckedOut($guestName));
+        $this->recordThat(new GuestIsCheckedOut($this->id, $guestName));
     }
 
     #[Apply]
@@ -183,28 +187,27 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
-use Patchlevel\EventSourcing\Aggregate\Uuid;
 use Patchlevel\EventSourcing\Attribute\Projector;
 use Patchlevel\EventSourcing\Attribute\Setup;
 use Patchlevel\EventSourcing\Attribute\Subscribe;
 use Patchlevel\EventSourcing\Attribute\Teardown;
-use Patchlevel\EventSourcing\Subscription\Subscriber\SubscriberUtil;
 
-#[Projector('hotel')]
+#[Projector(self::TABLE)]
 final class HotelProjection
 {
-    use SubscriberUtil;
+    // use a const to keep the projector id and the table name in sync
+    private const TABLE = 'hotel';
 
     /** @return Collection<array{id: string, name: string, guests: int}> */
     public function getHotels(): Collection
     {
-        return DB::table($this->table())->get();
+        return DB::table(self::TABLE)->get();
     }
 
     #[Subscribe(HotelCreated::class)]
     public function handleHotelCreated(HotelCreated $event): void
     {
-        DB::table($this->table())->insert([
+        DB::table(self::TABLE)->insert([
             'id' => $event->id->toString(),
             'name' => $event->hotelName,
             'guests' => 0,
@@ -212,25 +215,25 @@ final class HotelProjection
     }
 
     #[Subscribe(GuestIsCheckedIn::class)]
-    public function handleGuestIsCheckedIn(Uuid $hotelId): void
+    public function handleGuestIsCheckedIn(GuestIsCheckedIn $event): void
     {
-        DB::table($this->table())
-            ->where('id', $hotelId->toString())
+        DB::table(self::TABLE)
+            ->where('id', $event->hotelId->toString())
             ->increment('guests');
     }
 
     #[Subscribe(GuestIsCheckedOut::class)]
-    public function handleGuestIsCheckedOut(Uuid $hotelId): void
+    public function handleGuestIsCheckedOut(GuestIsCheckedOut $event): void
     {
-        DB::table($this->table())
-            ->where('id', $hotelId->toString())
+        DB::table(self::TABLE)
+            ->where('id', $event->hotelId->toString())
             ->decrement('guests');
     }
 
     #[Setup]
     public function create(): void
     {
-        Schema::create($this->table(), static function (Blueprint $table): void {
+        Schema::create(self::TABLE, static function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->string('name');
             $table->integer('guests');
@@ -240,12 +243,7 @@ final class HotelProjection
     #[Teardown]
     public function drop(): void
     {
-        Schema::dropIfExists('hotels');
-    }
-
-    private function table(): string
-    {
-        return 'projection_' . $this->subscriberId();
+        Schema::dropIfExists(self::TABLE);
     }
 }
 ```
@@ -320,7 +318,7 @@ use App\Models\Hotel;
 use App\Subscribers\HotelProjection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Patchlevel\EventSourcing\Aggregate\Uuid;
+use Patchlevel\EventSourcing\Identifier\Uuid;
 
 use function response;
 
