@@ -20,7 +20,7 @@
     "require": {
         "php": "~8.4.0 || ~8.5.0 || ~8.6.0",
         "illuminate/contracts": "^12.0 || ^13.0",
-        "patchlevel/event-sourcing": "^4.0@dev",
+        "patchlevel/event-sourcing": "dev-keep-previous-exception as 4.0.x-dev",
         "patchlevel/hydrator": "^2.0.2"
     },
     "require-dev": {
