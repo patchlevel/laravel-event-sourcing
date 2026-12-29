@@ -64,7 +64,7 @@ final class HandleCommandJob implements ShouldQueue
         $this->maxExceptions = self::option($command, 'maxExceptions', MaxExceptions::class);
         $this->timeout = self::option($command, 'timeout', Timeout::class);
         $this->failOnTimeout = self::option($command, 'failOnTimeout', FailOnTimeout::class) ?? false;
-        $this->retryUntil = self::methodOption($command, 'retryUntil') ?? $command->retryUntil ?? null;
+        $this->retryUntil = $command->retryUntil ?? self::methodOption($command, 'retryUntil');
         $this->afterCommit = $command->afterCommit ?? ($command instanceof ShouldQueueAfterCommit ? true : null);
         $this->shouldBeEncrypted = $command instanceof ShouldBeEncrypted;
     }

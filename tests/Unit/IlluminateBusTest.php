@@ -6,9 +6,11 @@ namespace Patchlevel\LaravelEventSourcing\Tests\Unit;
 
 use DateTimeImmutable;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Contracts\Queue\Factory as QueueFactory;
 use Illuminate\Contracts\Queue\Queue as Queueing;
 use Illuminate\Contracts\Queue\ShouldQueue;
+use Illuminate\Database\DatabaseTransactionsManager;
 use Illuminate\Queue\Attributes\Tries;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Event;
@@ -275,6 +277,35 @@ final class IlluminateBusTest extends TestCase
         self::assertSame(['method_middleware'], $job->middleware());
     }
 
+    /** Laravel is not consistent here, the job follows its precedence. */
+    public function testJobUsesThePrecedenceOfLaravelForMethodsAndProperties(): void
+    {
+        $job = new HandleCommandJob(new class implements ShouldQueue {
+            public int $tries = 1;
+            public int $backoff = 2;
+            public int $retryUntil = 3;
+
+            public function tries(): int
+            {
+                return 10;
+            }
+
+            public function backoff(): int
+            {
+                return 20;
+            }
+
+            public function retryUntil(): int
+            {
+                return 30;
+            }
+        });
+
+        self::assertSame(10, $job->tries);
+        self::assertSame(20, $job->backoff);
+        self::assertSame(3, $job->retryUntil);
+    }
+
     public function testJobHasNoOptionsByDefault(): void
     {
         $job = new HandleCommandJob(new QueuedCreateProfile(new CustomId('1')));
@@ -403,6 +434,37 @@ final class IlluminateBusTest extends TestCase
             ->with('EventBus: dispatch message', ['event' => ProfileCreated::class]);
 
         (new IlluminateEventBus($dispatcher, $logger))->dispatch($message);
+    }
+
+    public function testEventBusWaitsForTheCommitOnlyForMarkedEvents(): void
+    {
+        $event = new class implements ShouldDispatchAfterCommit {
+        };
+        $message = Message::create($event);
+        $otherMessage = Message::create(new ProfileCreated(new CustomId('1')));
+
+        $received = [];
+
+        Event::listen(
+            [$event::class, ProfileCreated::class],
+            static function (object $event, Message $message) use (&$received): void {
+                $received[] = $message;
+            },
+        );
+
+        $transactions = new DatabaseTransactionsManager();
+        $transactions->begin('default', 1);
+
+        (new IlluminateEventBus(
+            $this->app->get(EventDispatcher::class),
+            transactions: $transactions,
+        ))->dispatch($message, $otherMessage);
+
+        self::assertSame([$otherMessage], $received);
+
+        $transactions->commit('default', 1, 0);
+
+        self::assertSame([$otherMessage, $message], $received);
     }
 
     public function testCustomTypeNeedsAService(): void
