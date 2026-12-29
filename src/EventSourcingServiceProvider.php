@@ -6,6 +6,9 @@ namespace Patchlevel\LaravelEventSourcing;
 
 use DateInterval;
 use DateTimeImmutable;
+use Doctrine\DBAL\Configuration as DbalConfiguration;
+use Doctrine\DBAL\Connection as DbalConnection;
+use Doctrine\DBAL\Driver\Middleware;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Tools\DsnParser;
 use Illuminate\Support\Facades\Cache;
@@ -16,8 +19,11 @@ use InvalidArgumentException;
 use Patchlevel\EventSourcing\Clock\FrozenClock;
 use Patchlevel\EventSourcing\Clock\SystemClock;
 use Patchlevel\EventSourcing\CommandBus\AggregateHandlerProvider;
+use Patchlevel\EventSourcing\CommandBus\ChainHandlerProvider;
 use Patchlevel\EventSourcing\CommandBus\CommandBus;
+use Patchlevel\EventSourcing\CommandBus\HandlerProvider;
 use Patchlevel\EventSourcing\CommandBus\InstantRetryCommandBus;
+use Patchlevel\EventSourcing\CommandBus\ServiceHandlerProvider as CommandServiceHandlerProvider;
 use Patchlevel\EventSourcing\CommandBus\SyncCommandBus;
 use Patchlevel\EventSourcing\Console\Command\DatabaseCreateCommand;
 use Patchlevel\EventSourcing\Console\Command\DatabaseDropCommand;
@@ -40,6 +46,10 @@ use Patchlevel\EventSourcing\Console\Command\SubscriptionTeardownCommand;
 use Patchlevel\EventSourcing\Console\Command\WatchCommand;
 use Patchlevel\EventSourcing\Console\DoctrineHelper;
 use Patchlevel\EventSourcing\Cryptography\DoctrineCipherKeyStore;
+use Patchlevel\EventSourcing\DecisionModel\DecisionFactory;
+use Patchlevel\EventSourcing\DecisionModel\DecisionParameterResolver;
+use Patchlevel\EventSourcing\DecisionModel\EventAppender;
+use Patchlevel\EventSourcing\DecisionModel\StoreEventAppender;
 use Patchlevel\EventSourcing\EventBus\AttributeListenerProvider;
 use Patchlevel\EventSourcing\EventBus\Consumer;
 use Patchlevel\EventSourcing\EventBus\DefaultConsumer;
@@ -47,6 +57,7 @@ use Patchlevel\EventSourcing\EventBus\DefaultEventBus;
 use Patchlevel\EventSourcing\EventBus\EventBus;
 use Patchlevel\EventSourcing\EventBus\ListenerProvider;
 use Patchlevel\EventSourcing\Message\Decorator\ChainMessageDecorator;
+use Patchlevel\EventSourcing\Message\Decorator\EventTagDecorator;
 use Patchlevel\EventSourcing\Message\Decorator\MessageDecorator;
 use Patchlevel\EventSourcing\Message\Serializer\DefaultHeadersSerializer;
 use Patchlevel\EventSourcing\Message\Serializer\HeadersSerializer;
@@ -68,6 +79,8 @@ use Patchlevel\EventSourcing\Metadata\Message\MessageHeaderRegistryFactory;
 use Patchlevel\EventSourcing\Metadata\Subscriber\AttributeSubscriberMetadataFactory;
 use Patchlevel\EventSourcing\Metadata\Subscriber\Psr16SubscriberMetadataFactory;
 use Patchlevel\EventSourcing\Metadata\Subscriber\SubscriberMetadataFactory;
+use Patchlevel\EventSourcing\Projection\ProjectionBuilder;
+use Patchlevel\EventSourcing\Projection\StoreProjectionBuilder;
 use Patchlevel\EventSourcing\QueryBus\QueryBus;
 use Patchlevel\EventSourcing\QueryBus\ServiceHandlerProvider;
 use Patchlevel\EventSourcing\QueryBus\SyncQueryBus;
@@ -78,22 +91,30 @@ use Patchlevel\EventSourcing\Schema\ChainDoctrineSchemaConfigurator;
 use Patchlevel\EventSourcing\Schema\DoctrineSchemaConfigurator;
 use Patchlevel\EventSourcing\Schema\DoctrineSchemaDirector;
 use Patchlevel\EventSourcing\Schema\SchemaDirector;
+use Patchlevel\EventSourcing\Serializer\AttributeEventTagExtractor;
 use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
 use Patchlevel\EventSourcing\Serializer\Encoder\Encoder;
 use Patchlevel\EventSourcing\Serializer\Encoder\JsonEncoder;
 use Patchlevel\EventSourcing\Serializer\EventSerializer;
+use Patchlevel\EventSourcing\Serializer\EventTagExtractor;
 use Patchlevel\EventSourcing\Snapshot\DefaultSnapshotStore;
 use Patchlevel\EventSourcing\Snapshot\SnapshotStore;
+use Patchlevel\EventSourcing\Store\AppendStore;
+use Patchlevel\EventSourcing\Store\Dbal\PostgreSQLPlatformMiddleware;
 use Patchlevel\EventSourcing\Store\InMemoryStore;
 use Patchlevel\EventSourcing\Store\ReadOnlyStore;
 use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\StreamDoctrineDbalStore;
+use Patchlevel\EventSourcing\Store\TaggableDoctrineDbalStore;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Cleaner;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Dbal\DbalCleanupTaskHandler;
 use Patchlevel\EventSourcing\Subscription\Cleanup\DefaultCleaner;
 use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\DefaultSubscriptionEngine;
+use Patchlevel\EventSourcing\Subscription\Engine\Event\OnSubscriptionRemoved;
+use Patchlevel\EventSourcing\Subscription\Engine\EventFilteredStoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\GapResolverStoreMessageLoader;
+use Patchlevel\EventSourcing\Subscription\Engine\Listener\RemoveSubscriptionStreamListener;
 use Patchlevel\EventSourcing\Subscription\Engine\MessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\StoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
@@ -106,6 +127,7 @@ use Patchlevel\EventSourcing\Subscription\Store\DoctrineSubscriptionStore;
 use Patchlevel\EventSourcing\Subscription\Store\InMemorySubscriptionStore;
 use Patchlevel\EventSourcing\Subscription\Store\SubscriptionStore;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\EventArgumentResolver;
+use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\EventEmitterResolver;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\LookupResolver;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\MessageArgumentResolver;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\RecordedOnArgumentResolver;
@@ -130,9 +152,11 @@ use Patchlevel\LaravelEventSourcing\Middleware\AutoSetupMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\SubscriptionRebuildAfterFileChangeMiddleware;
 use Patchlevel\LaravelEventSourcing\Store\StreamIlluminateStore;
+use Patchlevel\LaravelEventSourcing\Store\TaggableIlluminateStore;
 use Patchlevel\LaravelEventSourcing\Subscription\Cleanup\Illuminate\IlluminateCleanupTaskHandler;
 use Patchlevel\LaravelEventSourcing\Subscription\StaticInMemorySubscriptionStoreFactory;
 use Patchlevel\LaravelEventSourcing\Subscription\Store\IlluminateSubscriptionStore;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 
 use function app;
 use function array_filter;
@@ -140,6 +164,7 @@ use function array_key_exists;
 use function config;
 use function config_path;
 use function database_path;
+use function in_array;
 use function is_array;
 use function is_string;
 use function sprintf;
@@ -154,6 +179,7 @@ class EventSourcingServiceProvider extends ServiceProvider
         MessageHeaderRegistryFactory::class => AttributeMessageHeaderRegistryFactory::class,
         AggregateRootMetadataFactory::class => AggregateRootMetadataAwareMetadataFactory::class,
         SubscriberMetadataFactory::class => AttributeSubscriberMetadataFactory::class,
+        EventTagExtractor::class => AttributeEventTagExtractor::class,
     ];
 
     public function boot(): void
@@ -224,6 +250,7 @@ class EventSourcingServiceProvider extends ServiceProvider
         $this->registerQueryBus();
         $this->registerConnection();
         $this->registerStore();
+        $this->registerDecisionModel();
         $this->registerSnapshots();
         $this->registerAggregates();
         $this->registerDebugCommands();
@@ -305,10 +332,22 @@ class EventSourcingServiceProvider extends ServiceProvider
             return;
         }
 
+        /** @var list<class-string> $handlers */
+        $handlers = config('event-sourcing.command_bus.handlers') ?? [];
+        $this->app->tag($handlers, ['event_sourcing.command_handler']);
+
+        $this->app->singleton(HandlerProvider::class, static fn ($app) => new ChainHandlerProvider([
+            app(AggregateHandlerProvider::class),
+            new CommandServiceHandlerProvider(
+                $app->tagged('event_sourcing.command_handler'),
+                config('event-sourcing.dcb.enabled') ? new DecisionParameterResolver(app(DecisionFactory::class)) : null,
+            ),
+        ]));
+
         $this->app->singleton(
             CommandBus::class,
-            static fn ($app) => new InstantRetryCommandBus(
-                new SyncCommandBus(app(AggregateHandlerProvider::class)),
+            static fn () => new InstantRetryCommandBus(
+                new SyncCommandBus(app(HandlerProvider::class)),
                 config('event-sourcing.command_bus.instant_retry.max_retries'),
                 config('event-sourcing.command_bus.instant_retry.exceptions'),
             ),
@@ -321,10 +360,17 @@ class EventSourcingServiceProvider extends ServiceProvider
             return;
         }
 
+        /** @var list<class-string> $handlers */
+        $handlers = config('event-sourcing.query_bus.handlers') ?? [];
+        $this->app->tag($handlers, ['event_sourcing.query_handler']);
+
         $this->app->singleton(
             QueryBus::class,
             static fn ($app) => new SyncQueryBus(
-                new ServiceHandlerProvider($app->tagged('event_sourcing.subscriber')),
+                new ServiceHandlerProvider([
+                    ...$app->tagged('event_sourcing.subscriber'),
+                    ...$app->tagged('event_sourcing.query_handler'),
+                ]),
                 app('log'),
             ),
         );
@@ -337,12 +383,16 @@ class EventSourcingServiceProvider extends ServiceProvider
         $provideDedicatedConnection = (bool)config('event-sourcing.connection.provide_dedicated_connection');
 
         if ($type === 'dbal') {
-            $connectionCreationCallback = static function () {
+            /** @param list<Middleware> $middlewares */
+            $createConnection = static function (array $middlewares): DbalConnection {
+                $configuration = (new DbalConfiguration())->setMiddlewares($middlewares);
+
                 $url = config('event-sourcing.connection.url');
 
                 if (is_string($url)) {
                     return DriverManager::getConnection(
                         (new DsnParser())->parse($url),
+                        $configuration,
                     );
                 }
 
@@ -361,6 +411,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 if ($connectionParams['url'] ?? false) {
                     return DriverManager::getConnection(
                         (new DsnParser())->parse($connectionParams['url']),
+                        $configuration,
                     );
                 }
 
@@ -385,10 +436,20 @@ class EventSourcingServiceProvider extends ServiceProvider
                         ],
                         static fn (mixed $value) => $value !== null,
                     ),
+                    $configuration,
                 );
             };
 
-            $publicConnectionCreationCallback = $connectionCreationCallback;
+            $usesTaggableStore = config('event-sourcing.store.type') === 'dbal_taggable' || (
+                config('event-sourcing.store.migrate_to_new_store.enabled')
+                && config('event-sourcing.store.migrate_to_new_store.type') === 'dbal_taggable'
+            );
+
+            // the taggable store needs the platform middleware to create a gin index for the tags on postgres
+            $middlewares = $usesTaggableStore ? [new PostgreSQLPlatformMiddleware()] : [];
+
+            $connectionCreationCallback = static fn () => $createConnection($middlewares);
+            $publicConnectionCreationCallback = static fn () => $createConnection([]);
         } elseif ($type === 'illuminate') {
             $connectionCreationCallback = static fn () => DB::connection();
 
@@ -432,54 +493,23 @@ class EventSourcingServiceProvider extends ServiceProvider
                 return app($service);
             }
 
-            if ($type === 'in_memory') {
-                if (config('event-sourcing.store.read_only')) {
-                    throw new InvalidArgumentException('In memory store type does not support read only');
-                }
-
-                return new InMemoryStore(
-                    [],
-                    app(EventRegistry::class),
-                    app('event_sourcing.clock'),
-                );
-            }
-
             /** @var array<string, mixed> $options */
             $options = config('event-sourcing.store.options');
+            $store = self::createStore($type, $options);
 
-            if ($type === 'dbal_stream') {
-                $store = new StreamDoctrineDbalStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    app('event_sourcing.clock'),
-                    $options,
-                );
-
-                if (config('event-sourcing.store.read_only')) {
-                    $store = new ReadOnlyStore($store, app('log'));
-                }
-
+            if (!config('event-sourcing.store.read_only')) {
                 return $store;
             }
 
-            if ($type === 'illuminate_stream') {
-                $store = new StreamIlluminateStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    app('event_sourcing.clock'),
-                    $options,
-                );
-
-                if (config('event-sourcing.store.read_only')) {
-                    $store = new ReadOnlyStore($store, app('log'));
-                }
-
-                return $store;
+            if ($type === 'in_memory') {
+                throw new InvalidArgumentException('In memory store type does not support read only');
             }
 
-            throw new InvalidArgumentException(sprintf('Unknown store type "%s"', $type));
+            if ($store instanceof AppendStore) {
+                throw new InvalidArgumentException('Taggable store type does not support read only');
+            }
+
+            return new ReadOnlyStore($store, app('log'));
         });
 
         /** @var string $type */
@@ -490,6 +520,97 @@ class EventSourcingServiceProvider extends ServiceProvider
         }
 
         $this->app->tag(Store::class, ['event_sourcing.doctrine_schema_configurator']);
+    }
+
+    /** @param array<string, mixed> $options */
+    private static function createStore(string $type, array $options): Store
+    {
+        return match ($type) {
+            'in_memory' => new InMemoryStore(
+                [],
+                app(EventRegistry::class),
+                app('event_sourcing.clock'),
+            ),
+            'dbal_stream' => new StreamDoctrineDbalStore(
+                app('event_sourcing.connection'),
+                app(EventSerializer::class),
+                app(HeadersSerializer::class),
+                app('event_sourcing.clock'),
+                $options,
+            ),
+            'dbal_taggable' => new TaggableDoctrineDbalStore(
+                app('event_sourcing.connection'),
+                app(EventSerializer::class),
+                app(EventRegistry::class),
+                app(HeadersSerializer::class),
+                app('event_sourcing.clock'),
+                $options,
+            ),
+            'illuminate_stream' => new StreamIlluminateStore(
+                app('event_sourcing.connection'),
+                app(EventSerializer::class),
+                app(HeadersSerializer::class),
+                app('event_sourcing.clock'),
+                $options,
+            ),
+            'illuminate_taggable' => new TaggableIlluminateStore(
+                app('event_sourcing.connection'),
+                app(EventSerializer::class),
+                app(EventRegistry::class),
+                app(HeadersSerializer::class),
+                app('event_sourcing.clock'),
+                $options,
+            ),
+            default => throw new InvalidArgumentException(sprintf('Unknown store type "%s"', $type)),
+        };
+    }
+
+    private function registerDecisionModel(): void
+    {
+        if (!config('event-sourcing.dcb.enabled')) {
+            return;
+        }
+
+        if (in_array(config('event-sourcing.store.type'), ['dbal_stream', 'illuminate_stream'], true)) {
+            throw new InvalidArgumentException(
+                'The config "event-sourcing.dcb" requires a store with tag support, e.g. "illuminate_taggable".',
+            );
+        }
+
+        $this->app->singleton(AppendStore::class, static function () {
+            $store = app(Store::class);
+
+            if (!$store instanceof AppendStore) {
+                throw new InvalidArgumentException(sprintf(
+                    'The config "event-sourcing.dcb" requires a store that implements "%s".',
+                    AppendStore::class,
+                ));
+            }
+
+            return $store;
+        });
+
+        $this->app->singleton(EventAppender::class, static function () {
+            /** @var string $defaultStreamName */
+            $defaultStreamName = config('event-sourcing.store.options.default_stream_name') ?? 'main';
+
+            return new StoreEventAppender(
+                app(AppendStore::class),
+                app(EventTagExtractor::class),
+                $defaultStreamName,
+                self::customMessageDecorator(),
+            );
+        });
+
+        $this->app->singleton(
+            DecisionFactory::class,
+            static fn () => new DecisionFactory(app(AppendStore::class), app(EventAppender::class)),
+        );
+
+        $this->app->singleton(
+            ProjectionBuilder::class,
+            static fn () => new StoreProjectionBuilder(app(AppendStore::class)),
+        );
     }
 
     private function registerSerializer(): void
@@ -760,6 +881,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 app(EventSerializer::class),
                 app(HeadersSerializer::class),
                 app(AggregateRootRegistry::class),
+                app(AggregateRootMetadataFactory::class),
             );
         });
 
@@ -775,6 +897,7 @@ class EventSourcingServiceProvider extends ServiceProvider
             return new DebugCommand(
                 app(AggregateRootRegistry::class),
                 app(EventRegistry::class),
+                app(SubscriberAccessorRepository::class),
             );
         });
     }
@@ -786,19 +909,39 @@ class EventSourcingServiceProvider extends ServiceProvider
             $this->app->tag($class, 'event_sourcing.message_decorator');
         }
 
-        $this->app->singleton(MessageDecorator::class, function () {
-            return new ChainMessageDecorator(
-                $this->app->tagged('event_sourcing.message_decorator'),
-            );
-        });
-
         $this->app->singleton(SplitStreamDecorator::class, static function () {
             return new SplitStreamDecorator(
                 app(EventMetadataFactory::class),
             );
         });
 
-        $this->app->tag(SplitStreamDecorator::class, ['event_sourcing.message_decorator']);
+        $this->app->singleton(
+            EventTagDecorator::class,
+            static fn () => new EventTagDecorator(app(EventTagExtractor::class)),
+        );
+
+        $this->app->singleton(MessageDecorator::class, static function () {
+            // events saved by aggregates need tags to be found by the dynamic consistency boundary
+            $tagEvents = config('event-sourcing.dcb.enabled')
+                || in_array(config('event-sourcing.store.type'), ['dbal_taggable', 'illuminate_taggable'], true);
+
+            $decorators = [app(SplitStreamDecorator::class)];
+
+            if ($tagEvents) {
+                $decorators[] = app(EventTagDecorator::class);
+            }
+
+            return new ChainMessageDecorator([...$decorators, self::customMessageDecorator()]);
+        });
+    }
+
+    /**
+     * The decorators for the write paths besides the repository. The built-in decorators are left out there: a
+     * stream is only split by a repository, and the events of a decision are tagged by the appender.
+     */
+    private static function customMessageDecorator(): MessageDecorator
+    {
+        return new ChainMessageDecorator(app()->tagged('event_sourcing.message_decorator'));
     }
 
     private function registerEventBus(): void
@@ -846,13 +989,33 @@ class EventSourcingServiceProvider extends ServiceProvider
 
     private function registerMessageLoader(): void
     {
-        if (config('event-sourcing.subscription.gap_detection.enabled')) {
+        $gapDetection = config('event-sourcing.subscription.gap_detection.enabled');
+
+        if (config('event-sourcing.subscription.event_filtered_message_loader.enabled')) {
+            if ($gapDetection) {
+                throw new InvalidArgumentException(
+                    'The config "event-sourcing.subscription.gap_detection" and "event-sourcing.subscription.event_filtered_message_loader" can not be combined.',
+                );
+            }
+
+            $this->app->singleton(MessageLoader::class, static function () {
+                return new EventFilteredStoreMessageLoader(
+                    app(Store::class),
+                    app(EventMetadataFactory::class),
+                    app(SubscriberAccessorRepository::class),
+                );
+            });
+
+            return;
+        }
+
+        if ($gapDetection) {
             $this->app->singleton(MessageLoader::class, static function () {
                 return new GapResolverStoreMessageLoader(
                     app(Store::class),
                     app('event_sourcing.clock'),
-                    config('event-sourcing.subscription.gap_detection.retries_in_ms'),
-                    new DateInterval(config('event-sourcing.subscription.gap_detection.detection_window')),
+                    config('event-sourcing.subscription.gap_detection.retries_in_ms', [0, 5, 50, 500]),
+                    new DateInterval(config('event-sourcing.subscription.gap_detection.detection_window', 'PT5M')),
                 );
             });
 
@@ -973,6 +1136,35 @@ class EventSourcingServiceProvider extends ServiceProvider
             $this->app->tag($class, 'event_sourcing.argument_resolver');
         }
 
+        $eventEmitter = (bool)config('event-sourcing.subscription.event_emitter.enabled');
+
+        if ($eventEmitter) {
+            if (config('event-sourcing.store.read_only')) {
+                throw new InvalidArgumentException(
+                    'The config "event-sourcing.subscription.event_emitter" does not support a read only store.',
+                );
+            }
+
+            $this->app->singleton(
+                EventEmitterResolver::class,
+                static fn () => new EventEmitterResolver(app(Store::class), self::customMessageDecorator()),
+            );
+            $this->app->tag(EventEmitterResolver::class, ['event_sourcing.argument_resolver']);
+        }
+
+        $this->app->singleton('event_sourcing.subscription.event_dispatcher', static function () use ($eventEmitter) {
+            $eventDispatcher = new EventDispatcher();
+
+            if ($eventEmitter) {
+                $eventDispatcher->addListener(
+                    OnSubscriptionRemoved::class,
+                    new RemoveSubscriptionStreamListener(app(Store::class), app('log')),
+                );
+            }
+
+            return $eventDispatcher;
+        });
+
         $this->app->singleton(SubscriberAccessorRepository::class, function () {
             return new MetadataSubscriberAccessorRepository(
                 $this->app->tagged('event_sourcing.subscriber'),
@@ -988,7 +1180,8 @@ class EventSourcingServiceProvider extends ServiceProvider
                 app(RetryStrategyRepository::class),
                 app('log'),
                 app(Cleaner::class),
-                argumentResolvers: $this->app->tagged('event_sourcing.argument_resolver'),
+                app('event_sourcing.subscription.event_dispatcher'),
+                $this->app->tagged('event_sourcing.argument_resolver'),
             );
         });
 
@@ -1164,6 +1357,7 @@ class EventSourcingServiceProvider extends ServiceProvider
             $this->app->tag($class, 'event_sourcing.translator');
         }
 
+        /** @var string $storeType */
         $storeType = config('event-sourcing.store.migrate_to_new_store.type');
         if ($storeType === 'custom') {
             if (config('event-sourcing.store.migrate_to_new_store.service') === null) {
@@ -1171,39 +1365,17 @@ class EventSourcingServiceProvider extends ServiceProvider
             }
 
             $this->app->singleton($id, static fn () => app(config('event-sourcing.store.migrate_to_new_store.service')));
-        } elseif ($storeType === 'in_memory') {
-            $this->app->singleton(
-                $id,
-                static fn () => new InMemoryStore(
-                    [],
-                    app(EventRegistry::class),
-                    app('event_sourcing.clock'),
-                ),
-            );
-        } elseif ($storeType === 'dbal_stream') {
-            $this->app->singleton(
-                $id,
-                static fn () => new StreamDoctrineDbalStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    app('event_sourcing.clock'),
-                    config('event-sourcing.store.migrate_to_new_store.options'),
-                ),
-            );
-        } elseif ($storeType === 'illuminate_stream') {
-            $this->app->singleton(
-                $id,
-                static fn () => new StreamIlluminateStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    app('event_sourcing.clock'),
-                    config('event-sourcing.store.migrate_to_new_store.options'),
-                ),
-            );
         } else {
-            throw new InvalidArgumentException(sprintf('Unknown store type "%s"', $storeType));
+            $this->app->singleton($id, static function () use ($storeType) {
+                /** @var array<string, mixed> $options */
+                $options = config('event-sourcing.store.migrate_to_new_store.options');
+
+                return self::createStore($storeType, $options);
+            });
+        }
+
+        if (str_starts_with($storeType, 'dbal_')) {
+            $this->app->tag($id, ['event_sourcing.doctrine_schema_configurator']);
         }
 
         $this->app->singleton(

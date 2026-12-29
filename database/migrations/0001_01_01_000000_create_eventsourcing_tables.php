@@ -21,6 +21,10 @@ return new class extends Migration
             $table->boolean('archived')->default(false);
             $table->jsonb('custom_headers');
 
+            // needed by the taggable store (config: store.type)
+            // $table->jsonb('tags')->nullable();
+            // $table->index('event_name');
+
             $table->unique('event_id');
             $table->unique(['stream', 'playhead']);
 
@@ -37,6 +41,12 @@ return new class extends Migration
                 'CREATE INDEX %1$s_stream_playhead_active_index ON %1$s (stream, playhead) WHERE archived = false',
                 $table,
             ));
+
+            // needed by the taggable store (config: store.type)
+            // DB::statement(sprintf(
+            //     'CREATE INDEX %1$s_tags_gin_idx ON %1$s USING gin (tags jsonb_path_ops)',
+            //     $table,
+            // ));
         }
 
         Schema::create('subscriptions', function (Blueprint $table) {

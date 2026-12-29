@@ -33,6 +33,8 @@ return [
     | You can choose between different types of stores.
     | dbal_stream: Store events in a single table with a stream id using dbal.
     | illuminate_stream (default, based on dbal_stream): Store events in a single table with a stream id using illuminate.
+    | dbal_taggable, illuminate_taggable: Like the stream stores, but also store the tags of the events.
+    | These are required for the dynamic consistency boundary and need the "tags" column of the migration.
     | in_memory: Store events in memory.
     | custom: Use a custom store, you need to provide a service.
     |
@@ -59,6 +61,20 @@ return [
             'options' => [],
             'translators' => [],
         ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Dynamic Consistency Boundary (experimental)
+    |--------------------------------------------------------------------------
+    |
+    | Here you can enable the decision model. Your command handlers can then
+    | read projections and append events with a decision.
+    | It requires a store with tag support, e.g. "illuminate_taggable".
+    |
+    */
+    'dcb' => [
+        'enabled' => false,
     ],
 
     /*
@@ -169,6 +185,14 @@ return [
             'retries_in_ms' => [0, 5, 50, 500],
             'detection_window' => 'PT5M',
         ],
+        // only loads the events the subscribers are interested in, can not be combined with 'gap_detection'
+        'event_filtered_message_loader' => [
+            'enabled' => false,
+        ],
+        // allows subscribers to emit events into their own stream
+        'event_emitter' => [
+            'enabled' => false,
+        ],
         'cleanup_task_handlers' => [
             // App\Subscription\Cleanup\YourCleanupTaskHandler::class
         ],
@@ -224,10 +248,15 @@ return [
     |
     | Here you can enable or disable the command bus.
     | You can also configure the command bus regarding the retries and the handlers.
+    | Aggregates are registered automatically, other services with handlers are listed
+    | under "handlers" or tagged with "event_sourcing.command_handler".
     |
     */
     'command_bus' => [
         'enabled' => true,
+        'handlers' => [
+            // App\CommandHandler\YourCommandHandler::class
+        ],
         'instant_retry' => [
             'max_retries' => 3,
             'exceptions' => [
@@ -243,10 +272,15 @@ return [
     |--------------------------------------------------------------------------
     |
     | Here you can enable or disable the query bus.
+    | Subscribers are registered automatically, other services with handlers are listed
+    | under "handlers" or tagged with "event_sourcing.query_handler".
     |
     */
     'query_bus' => [
         'enabled' => true,
+        'handlers' => [
+            // App\QueryHandler\YourQueryHandler::class
+        ],
     ],
 
     /*

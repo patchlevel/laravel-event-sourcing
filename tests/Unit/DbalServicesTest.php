@@ -63,6 +63,7 @@ use Patchlevel\EventSourcing\Serializer\Encoder\JsonEncoder;
 use Patchlevel\EventSourcing\Serializer\EventSerializer;
 use Patchlevel\EventSourcing\Snapshot\DefaultSnapshotStore;
 use Patchlevel\EventSourcing\Snapshot\SnapshotStore;
+use Patchlevel\EventSourcing\Store\Dbal\PostgreSQLPlatformMiddleware;
 use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\StreamDoctrineDbalStore;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Cleaner;
@@ -199,6 +200,42 @@ final class DbalServicesTest extends TestCase
 
         self::assertNotSame($public, $private);
         self::assertEquals($public->getParams(), $private->getParams());
+    }
+
+    public function testPlatformMiddlewareIsNotUsedByDefault(): void
+    {
+        $this->configureDbal();
+        self::assertSame([], $this->app->get('event_sourcing.connection')->getConfiguration()->getMiddlewares());
+        self::assertSame([], $this->app->get('event_sourcing.public_connection')->getConfiguration()->getMiddlewares());
+    }
+
+    public function testPlatformMiddlewareIsUsedForTheTaggableStore(): void
+    {
+        $this->configureDbal();
+        $this->setConfig('event-sourcing.store.type', 'dbal_taggable');
+
+        self::assertEquals(
+            [new PostgreSQLPlatformMiddleware()],
+            $this->app->get('event_sourcing.connection')->getConfiguration()->getMiddlewares(),
+        );
+        self::assertSame([], $this->app->get('event_sourcing.public_connection')->getConfiguration()->getMiddlewares());
+    }
+
+    public function testPlatformMiddlewareIsUsedForTheMigrationToTheTaggableStore(): void
+    {
+        $this->configureDbal();
+        $this->setConfig('event-sourcing.store.migrate_to_new_store', [
+            'enabled' => true,
+            'type' => 'dbal_taggable',
+            'service' => null,
+            'options' => ['table_name' => 'new_event_store'],
+            'translators' => [],
+        ]);
+
+        self::assertEquals(
+            [new PostgreSQLPlatformMiddleware()],
+            $this->app->get('event_sourcing.connection')->getConfiguration()->getMiddlewares(),
+        );
     }
 
     public function testAttributeProjectionConnectionInjection(): void

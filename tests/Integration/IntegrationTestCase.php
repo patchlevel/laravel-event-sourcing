@@ -52,6 +52,15 @@ abstract class IntegrationTestCase extends Orchestra
         });
     }
 
+    /** The migration ships this column commented out, the user enables it with the taggable store. */
+    protected function addTagsColumn(): void
+    {
+        Schema::table('event_store', static function (Blueprint $table): void {
+            $table->jsonb('tags')->nullable();
+            $table->index('event_name');
+        });
+    }
+
     public function tearDown(): void
     {
         $this->connection->disconnect();

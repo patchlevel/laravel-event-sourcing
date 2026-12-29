@@ -228,7 +228,9 @@ return [
 Following store types are available:
 
 - `illuminate_stream` *default*
+- `illuminate_taggable`
 - `dbal_stream`
+- `dbal_taggable`
 - `in_memory`
 - `custom`
 
@@ -240,6 +242,50 @@ They only differ in the database abstraction they build on:
 
 :::note
 If you use `custom` store type, you need to set the service id under `store.service`.
+:::
+
+### Taggable Store
+
+:::experimental
+This feature is still experimental and may change in the future.
+Use it with caution.
+:::
+
+The `illuminate_taggable` and `dbal_taggable` stores also save the tags of the events.
+They are required for the [dynamic consistency boundary](#dynamic-consistency-boundary).
+
+```php
+return [
+    'store' => ['type' => 'illuminate_taggable'],
+];
+```
+The store needs an additional `tags` column.
+With the `illuminate` connection type, enable the commented out lines for the taggable store in the published migration.
+With the `dbal` connection type, the column is part of the schema.
+
+If you already have events, they have no tags and are not found by a decision.
+Create a new table with the `tags` column, move them with the [data migration](#data-migration)
+and add the tags with the `ExtractEventTagTranslator`:
+
+```php
+use Patchlevel\EventSourcing\Message\Translator\ExtractEventTagTranslator;
+
+return [
+    'store' => [
+        'type' => 'illuminate_stream',
+        'read_only' => true,
+        'options' => ['table_name' => 'event_store'],
+        'migrate_to_new_store' => [
+            'enabled' => true,
+            'type' => 'illuminate_taggable',
+            'options' => ['table_name' => 'taggable_event_store'],
+            'translators' => [ExtractEventTagTranslator::class],
+        ],
+    ],
+];
+```
+:::warning
+The read only mode is not supported by the taggable stores.
 :::
 
 ### Change table Name
@@ -462,6 +508,41 @@ This works only before each http requests and not if you use the console command
 This is using the cache system to store the latest file change time. You can change the cache pool with the `cache_pool` option.
 :::
 
+### Event Emitter
+
+A subscriber can emit its own events. Enable the event emitter to inject it into your subscribers.
+
+```php
+return [
+    'subscription' => [
+        'event_emitter' => ['enabled' => true],
+    ],
+];
+```
+The events are saved in the stream `subscription_<subscriber id>`.
+The stream is deleted when the subscription is removed.
+
+:::note
+You can find out more about the event emitter [here](/docs/event-sourcing/latest/subscription#event-emitter-resolver).
+:::
+
+### Event Filtered Message Loader
+
+By default, the subscription engine loads all events, even if no subscriber is interested in them.
+With this option only the relevant events are loaded.
+
+```php
+return [
+    'subscription' => [
+        'gap_detection' => ['enabled' => false],
+        'event_filtered_message_loader' => ['enabled' => true],
+    ],
+];
+```
+:::warning
+The event filtered message loader can not be combined with the gap detection, which is enabled by default.
+:::
+
 ### Gap Detection
 
 Depending on the database you are using for the eventstore it may be happening that your subscriptions are skipping some
@@ -530,6 +611,21 @@ For now, we *do not* provide a laravel/queue integration, but we are open for su
 You can find out more about the command bus and the aggregate handlers [here](/docs/event-sourcing/latest/command-bus).
 :::
 
+### Command Handlers
+
+Aggregates are registered automatically. List other services with command handlers under `handlers`
+or tag them with `event_sourcing.command_handler`.
+
+```php
+return [
+    'command_bus' => [
+        'enabled' => true,
+        'handlers' => [
+            // App\CommandHandler\YourCommandHandler::class
+        ],
+    ],
+];
+```
 ### Instant Retry
 
 You can define the default instant retry configuration for the command bus.
@@ -571,6 +667,50 @@ For now, we *do not* provide a laravel/queue integration, but we are open for su
 
 :::note
 You can find out more about the query bus [here](/docs/event-sourcing/latest/query-bus).
+:::
+
+### Query Handlers
+
+Subscribers are registered automatically. List other services with query handlers under `handlers`
+or tag them with `event_sourcing.query_handler`.
+
+```php
+return [
+    'query_bus' => [
+        'enabled' => true,
+        'handlers' => [
+            // App\QueryHandler\YourQueryHandler::class
+        ],
+    ],
+];
+```
+## Dynamic Consistency Boundary
+
+:::experimental
+This feature is still experimental and may change in the future.
+Use it with caution.
+:::
+
+With the dynamic consistency boundary, a command handler reads its state from projections
+and appends events with a decision, without an aggregate.
+It requires a [taggable store](#taggable-store).
+
+```php
+return [
+    'store' => ['type' => 'illuminate_taggable'],
+    'dcb' => ['enabled' => true],
+    'command_bus' => [
+        'handlers' => [
+            // App\CommandHandler\YourCommandHandler::class
+        ],
+    ],
+];
+```
+The command bus passes a `Decision` to every handler parameter with this type.
+Outside of the command bus you can inject the `DecisionFactory`.
+
+:::note
+You can find out more about the dynamic consistency boundary [here](/docs/event-sourcing/latest/dynamic-consistency-boundary).
 :::
 
 ## Event Bus

@@ -109,6 +109,11 @@ Use the tag `event_sourcing.hydrator.upcaster.before_transform` instead.
 The instant retry now applies to every command, not only to commands with the `#[InstantRetry]` attribute.
 Set `exceptions` to an empty list and define the exceptions in the attribute, if you want to keep the old behavior.
 
+### Message Decorator
+
+The split stream decorator now runs before your own message decorators, it was the last one before.
+It is no longer tagged with `event_sourcing.message_decorator`.
+
 ## Schema
 
 ### Illuminate
