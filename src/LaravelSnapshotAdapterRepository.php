@@ -28,8 +28,8 @@ class LaravelSnapshotAdapterRepository implements AdapterRepository
             );
 
             return $this->adapterCache[$name];
-        } catch (InvalidArgumentException) {
-            throw new AdapterNotFound($name);
+        } catch (InvalidArgumentException $e) {
+            throw new AdapterNotFound($name, $e);
         }
     }
 }

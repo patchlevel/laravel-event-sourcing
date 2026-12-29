@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "2d388cbfa4125576e9147b2005998b05",
+    "content-hash": "12698d42a2d31bcbd7f5c835da5d1afc",
     "packages": [
         {
             "name": "brick/math",
@@ -2798,16 +2798,16 @@
         },
         {
             "name": "patchlevel/event-sourcing",
-            "version": "4.0.x-dev",
+            "version": "dev-keep-previous-exception",
             "source": {
                 "type": "git",
                 "url": "https://github.com/patchlevel/event-sourcing.git",
-                "reference": "bf5d9078ac534bc821a36c47e991c8e1e9e6fa65"
+                "reference": "1b34e055cc66810d6ace995c6f456f9a9fbf29b1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/patchlevel/event-sourcing/zipball/bf5d9078ac534bc821a36c47e991c8e1e9e6fa65",
-                "reference": "bf5d9078ac534bc821a36c47e991c8e1e9e6fa65",
+                "url": "https://api.github.com/repos/patchlevel/event-sourcing/zipball/1b34e055cc66810d6ace995c6f456f9a9fbf29b1",
+                "reference": "1b34e055cc66810d6ace995c6f456f9a9fbf29b1",
                 "shasum": ""
             },
             "require": {
@@ -2887,10 +2887,10 @@
             ],
             "support": {
                 "issues": "https://github.com/patchlevel/event-sourcing/issues",
-                "source": "https://github.com/patchlevel/event-sourcing/tree/4.0.x"
+                "source": "https://github.com/patchlevel/event-sourcing/tree/keep-previous-exception"
             },
-            "time": "2026-12-29T07:39:44+00:00",
-            "published-time": "2026-12-29T07:39:49+00:00"
+            "time": "2026-12-29T11:29:23+00:00",
+            "published-time": "2026-12-29T11:29:29+00:00"
         },
         {
             "name": "patchlevel/hydrator",
@@ -13292,7 +13292,14 @@
             "published-time": "2026-12-09T08:22:21+00:00"
         }
     ],
-    "aliases": [],
+    "aliases": [
+        {
+            "package": "patchlevel/event-sourcing",
+            "version": "dev-keep-previous-exception",
+            "alias": "4.0.x-dev",
+            "alias_normalized": "4.0.9999999.9999999-dev"
+        }
+    ],
     "minimum-stability": "stable",
     "stability-flags": {
         "patchlevel/event-sourcing": 20,
