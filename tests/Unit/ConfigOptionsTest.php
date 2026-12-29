@@ -10,6 +10,10 @@ use Patchlevel\EventSourcing\Store\InMemoryStore;
 use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\StreamReadOnlyStore;
 use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
+use Patchlevel\EventSourcing\Subscription\Engine\DefaultSubscriptionEngine;
+use Patchlevel\EventSourcing\Subscription\Engine\GapResolverStoreMessageLoader;
+use Patchlevel\EventSourcing\Subscription\Engine\MessageLoader;
+use Patchlevel\EventSourcing\Subscription\Engine\StoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\ThrowOnErrorSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\RetryStrategy\ClockBasedRetryStrategy;
@@ -154,5 +158,42 @@ final class ConfigOptionsTest extends TestCase
 
         self::assertInstanceOf(IlluminateCipherKeyStore::class, $store);
         self::assertSame('crypto_keys', (fn () => $this->tableName)->call($store));
+    }
+
+    public function testGapDetectionIsUsedByTheSubscriptionEngine(): void
+    {
+        $this->setConfig('event-sourcing.subscription.catch_up', ['enabled' => false, 'limit' => null]);
+        $this->setConfig('event-sourcing.subscription.throw_on_error', ['enabled' => false]);
+
+        $engine = $this->app->get(SubscriptionEngine::class);
+
+        self::assertInstanceOf(DefaultSubscriptionEngine::class, $engine);
+
+        $messageLoader = (fn () => $this->messageLoader)->call($engine);
+
+        self::assertInstanceOf(GapResolverStoreMessageLoader::class, $messageLoader);
+        self::assertSame($this->app->get(MessageLoader::class), $messageLoader);
+    }
+
+    public function testGapDetectionCanBeDisabled(): void
+    {
+        $this->setConfig('event-sourcing.subscription.catch_up', ['enabled' => false, 'limit' => null]);
+        $this->setConfig('event-sourcing.subscription.throw_on_error', ['enabled' => false]);
+        $this->setConfig('event-sourcing.subscription.gap_detection', ['enabled' => false]);
+
+        $engine = $this->app->get(SubscriptionEngine::class);
+
+        self::assertInstanceOf(DefaultSubscriptionEngine::class, $engine);
+        self::assertInstanceOf(StoreMessageLoader::class, (fn () => $this->messageLoader)->call($engine));
+    }
+
+    public function testGapDetectionWithoutOptions(): void
+    {
+        $this->setConfig('event-sourcing.subscription.gap_detection', ['enabled' => true]);
+
+        self::assertEquals(
+            new GapResolverStoreMessageLoader($this->app->get(Store::class), $this->app->get('event_sourcing.clock')),
+            $this->app->get(MessageLoader::class),
+        );
     }
 }

@@ -872,8 +872,8 @@ class EventSourcingServiceProvider extends ServiceProvider
                 return new GapResolverStoreMessageLoader(
                     app(Store::class),
                     app('event_sourcing.clock'),
-                    config('event-sourcing.subscription.gap_detection.retries_in_ms'),
-                    new DateInterval(config('event-sourcing.subscription.gap_detection.detection_window')),
+                    config('event-sourcing.subscription.gap_detection.retries_in_ms', [0, 5, 50, 500]),
+                    new DateInterval(config('event-sourcing.subscription.gap_detection.detection_window', 'PT5M')),
                 );
             });
 
@@ -1010,7 +1010,7 @@ class EventSourcingServiceProvider extends ServiceProvider
 
         $this->app->singleton(SubscriptionEngine::class, static function () {
             return new DefaultSubscriptionEngine(
-                app(Store::class),
+                app(MessageLoader::class),
                 app(SubscriptionStore::class),
                 app(SubscriberAccessorRepository::class),
                 app(RetryStrategyRepository::class),
