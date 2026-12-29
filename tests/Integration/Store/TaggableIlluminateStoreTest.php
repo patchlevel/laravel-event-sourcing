@@ -42,7 +42,6 @@ use Patchlevel\LaravelEventSourcing\Tests\Integration\IntegrationTestCase;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Store\Events\ExternEvent;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Store\Events\ProfileCreated;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Store\Header\TraceHeader;
-use Patchlevel\LaravelEventSourcing\Tests\PhpunitHelper;
 use PHPUnit\Framework\Attributes\CoversNothing;
 use Psr\Clock\ClockInterface;
 use RuntimeException;
@@ -60,8 +59,6 @@ use function str_contains;
 #[CoversNothing]
 final class TaggableIlluminateStoreTest extends IntegrationTestCase
 {
-    use PhpunitHelper;
-
     private TaggableIlluminateStore $store;
 
     private ClockInterface $clock;

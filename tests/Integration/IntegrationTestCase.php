@@ -13,9 +13,17 @@ use Illuminate\Foundation\Testing\DatabaseTruncation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Orchestra\Testbench\TestCase as Orchestra;
+use Patchlevel\EventSourcing\Message\Message;
+use Patchlevel\EventSourcing\Message\Stream;
+use Patchlevel\EventSourcing\Store\Header\StreamNameHeader;
 use Patchlevel\LaravelEventSourcing\Tests\DatabaseManager;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\BasicImplementation\SendEmailMock;
-use Orchestra\Testbench\TestCase as Orchestra;
+use RuntimeException;
+
+use function count;
+use function iterator_to_array;
+use function sprintf;
 
 abstract class IntegrationTestCase extends Orchestra
 {
@@ -59,6 +67,37 @@ abstract class IntegrationTestCase extends Orchestra
             $table->jsonb('tags')->nullable();
             $table->index('event_name');
         });
+    }
+
+    /** @param list<Message> $expectedMessages */
+    protected static function assertStreamEquals(array $expectedMessages, Stream $stream): void
+    {
+        $index = 0;
+
+        $messages = iterator_to_array($stream);
+
+        self::assertEquals(count($expectedMessages), count($messages), 'Expected and actual message count do not match');
+
+        foreach ($messages as $message) {
+            $expectedMessage = $expectedMessages[$index] ?? null;
+
+            if ($expectedMessage === null) {
+                throw new RuntimeException(sprintf('Expected message at index %d not found', $index));
+            }
+
+            self::assertEquals(
+                $expectedMessage->header(StreamNameHeader::class)->streamName,
+                $message->header(StreamNameHeader::class)->streamName,
+            );
+
+            self::assertEquals(
+                $expectedMessage->event(),
+                $message->event(),
+                sprintf('Event at index %d does not match expected event', $index),
+            );
+
+            ++$index;
+        }
     }
 
     public function tearDown(): void

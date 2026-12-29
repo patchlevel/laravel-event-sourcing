@@ -28,14 +28,11 @@ use Patchlevel\LaravelEventSourcing\Tests\Integration\DynamicConsistencyBoundary
 use Patchlevel\LaravelEventSourcing\Tests\Integration\DynamicConsistencyBoundary\Course\Projection\StudentCoursesProjection;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\DynamicConsistencyBoundary\Course\StudentId;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\IntegrationTestCase;
-use Patchlevel\LaravelEventSourcing\Tests\PhpunitHelper;
 use PHPUnit\Framework\Attributes\CoversNothing;
 
 #[CoversNothing]
 final class DynamicConsistencyBoundaryTest extends IntegrationTestCase
 {
-    use PhpunitHelper;
-
     protected function getPackageProviders($app): array
     {
         return [EventSourcingServiceProvider::class];
