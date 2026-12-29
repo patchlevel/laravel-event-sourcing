@@ -621,9 +621,7 @@ You can enable lazy hydration by default. This means that values are only hydrat
 
 ```php
 return [
-    'hydrator' => [
-        'default_lazy' => true,
-    ],
+    'hydrator' => ['default_lazy' => true],
 ];
 ```
 ### Cryptography
