@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Integration\Cryptography;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Patchlevel\Hydrator\Cryptography\Cipher\CipherKey;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipher;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipherKeyFactory;
-use Patchlevel\Hydrator\Cryptography\Store\CipherKeyNotExists;
+use Patchlevel\Hydrator\Extension\Cryptography\Cipher\CipherKey;
+use Patchlevel\Hydrator\Extension\Cryptography\Cipher\OpensslCipher;
+use Patchlevel\Hydrator\Extension\Cryptography\Cipher\OpensslCipherKeyFactory;
+use Patchlevel\Hydrator\Extension\Cryptography\Store\CipherKeyNotExists;
 use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\IntegrationTestCase;
 use PHPUnit\Framework\Attributes\CoversNothing;
@@ -16,187 +18,206 @@ use PHPUnit\Framework\Attributes\CoversNothing;
 use function str_repeat;
 
 /**
- * There is no dedicated test for the DoctrineCipherKeyStore in patchlevel/event-sourcing,
- * so the contract here is derived from the CipherKeyStore interface and both implementations.
+ * Mirrors the DoctrineCipherKeyStoreTest of patchlevel/event-sourcing, so both stores fulfill the same contract.
+ * The schema tests are left out, the schema is managed by the laravel migration here.
  */
 #[CoversNothing]
 final class IlluminateCipherKeyStoreTest extends IntegrationTestCase
 {
-    private const TABLE_NAME = 'crypto_keys';
-
     private IlluminateCipherKeyStore $store;
 
     public function setUp(): void
     {
         parent::setUp();
 
-        $this->store = new IlluminateCipherKeyStore($this->connection, self::TABLE_NAME);
+        $this->createCryptographyKeysTable();
+
+        $this->store = new IlluminateCipherKeyStore($this->connection);
     }
 
     public function testStoreAndGet(): void
     {
-        $key = new CipherKey('the-key', 'aes256', 'the-iv');
+        $key = new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00'));
 
-        $this->store->store('foo', $key);
-        $this->store->clear();
+        $this->store->store($key);
 
-        $loaded = $this->store->get('foo');
+        $loaded = $this->store->get('key-1');
 
+        self::assertSame('key-1', $loaded->id);
+        self::assertSame('foo', $loaded->subjectId);
         self::assertSame($key->key, $loaded->key);
         self::assertSame($key->method, $loaded->method);
-        self::assertSame($key->iv, $loaded->iv);
+        self::assertSame('2020-01-01 00:00:00', $loaded->createdAt->format('Y-m-d H:i:s'));
     }
 
-    public function testGetFromAnotherInstance(): void
+    public function testCreatedAtWithOtherTimezone(): void
     {
-        $key = new CipherKey('the-key', 'aes256', 'the-iv');
+        $createdAt = new DateTimeImmutable('2020-01-01 10:00:00', new DateTimeZone('America/New_York'));
 
-        $this->store->store('foo', $key);
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', $createdAt));
 
-        $loaded = (new IlluminateCipherKeyStore($this->connection, self::TABLE_NAME))->get('foo');
+        $loadedCreatedAt = $this->store->get('key-1')->createdAt;
 
-        self::assertEquals($key, $loaded);
+        // like the doctrine dbal store: postgres keeps the point in time, the others only the wall clock time
+        if ($this->connection->getDriverName() === 'pgsql') {
+            self::assertSame($createdAt->getTimestamp(), $loadedCreatedAt->getTimestamp());
+
+            return;
+        }
+
+        self::assertSame($createdAt->format('Y-m-d H:i:s'), $loadedCreatedAt->format('Y-m-d H:i:s'));
     }
 
     public function testGetUnknownKey(): void
     {
         $this->expectException(CipherKeyNotExists::class);
+        $this->expectExceptionMessage('Cipher key with id "key-1" does not exist.');
 
-        $this->store->get('foo');
+        $this->store->get('key-1');
     }
 
-    public function testGetIsCached(): void
+    public function testCurrentKeyFor(): void
     {
-        $this->store->store('foo', new CipherKey('the-key', 'aes256', 'the-iv'));
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        $this->connection->table(self::TABLE_NAME)->delete();
+        self::assertSame('key-1', $this->store->currentKeyFor('foo')->id);
+    }
 
-        self::assertSame('the-key', $this->store->get('foo')->key);
-
-        $this->store->clear();
+    public function testCurrentKeyForUnknownSubject(): void
+    {
+        $this->store->store(new CipherKey('key-1', 'bar', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
         $this->expectException(CipherKeyNotExists::class);
+        $this->expectExceptionMessage('Cipher key for subject id "foo" does not exist.');
 
-        $this->store->get('foo');
+        $this->store->currentKeyFor('foo');
     }
 
-    public function testBinaryKeyRoundTrip(): void
+    public function testCurrentKeyForReturnsTheNewestKey(): void
     {
-        $key = (new OpensslCipherKeyFactory())();
+        $this->store->store(new CipherKey('key-b', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-02 00:00:00')));
+        $this->store->store(new CipherKey('key-c', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-03 00:00:00')));
+        $this->store->store(new CipherKey('key-a', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        $this->store->store('foo', $key);
-        $this->store->clear();
+        self::assertSame('key-c', $this->store->currentKeyFor('foo')->id);
+    }
 
-        $loaded = $this->store->get('foo');
+    public function testCurrentKeyForWithSameCreatedAtIsDeterministic(): void
+    {
+        $this->store->store(new CipherKey('key-b', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+        $this->store->store(new CipherKey('key-c', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+        $this->store->store(new CipherKey('key-a', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+
+        // the created_at has only second precision, so the id decides between keys of the same second
+        self::assertSame('key-c', $this->store->currentKeyFor('foo')->id);
+    }
+
+    public function testOldKeysStayLoadable(): void
+    {
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+        $this->store->store(new CipherKey('key-2', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-02 00:00:00')));
+
+        self::assertSame('foo', $this->store->get('key-1')->subjectId);
+        self::assertSame('foo', $this->store->get('key-2')->subjectId);
+    }
+
+    public function testGetFromAnotherInstance(): void
+    {
+        $key = new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00'));
+
+        $this->store->store($key);
+
+        $loaded = (new IlluminateCipherKeyStore($this->connection))->get('key-1');
 
         self::assertSame($key->key, $loaded->key);
-        self::assertSame($key->method, $loaded->method);
-        self::assertSame($key->iv, $loaded->iv);
     }
 
     public function testStoredKeyDecryptsData(): void
     {
         $cipher = new OpensslCipher();
-        $key = (new OpensslCipherKeyFactory())();
+        $key = (new OpensslCipherKeyFactory())('foo');
 
         $encrypted = $cipher->encrypt($key, 'john@example.com');
 
-        $this->store->store('foo', $key);
-        $this->store->clear();
+        $this->store->store($key);
 
-        self::assertSame('john@example.com', $cipher->decrypt($this->store->get('foo'), $encrypted));
+        self::assertSame('john@example.com', $cipher->decrypt($this->store->currentKeyFor('foo'), $encrypted));
     }
 
-    public function testStoreDuplicateSubject(): void
+    public function testStoreDuplicateId(): void
     {
-        $this->store->store('foo', new CipherKey('first-key', 'aes256', 'first-iv'));
+        $this->store->store(new CipherKey('key-1', 'foo', 'first-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
         $exception = null;
 
         try {
-            $this->store->store('foo', new CipherKey('second-key', 'aes256', 'second-iv'));
+            $this->store->store(new CipherKey('key-1', 'bar', 'second-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-02 00:00:00')));
         } catch (UniqueConstraintViolationException $e) {
             $exception = $e;
         }
 
         self::assertNotNull($exception);
-
-        $this->store->clear();
-
-        self::assertSame('first-key', $this->store->get('foo')->key);
+        self::assertSame('first-key', $this->store->get('key-1')->key);
     }
 
     public function testRemove(): void
     {
-        $this->store->store('foo', new CipherKey('the-key', 'aes256', 'the-iv'));
-        $this->store->remove('foo');
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+        $this->store->store(new CipherKey('key-2', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-02 00:00:00')));
+
+        $this->store->remove('key-2');
+
+        self::assertSame('key-1', $this->store->currentKeyFor('foo')->id);
 
         $this->expectException(CipherKeyNotExists::class);
 
-        $this->store->get('foo');
+        $this->store->get('key-2');
     }
 
     public function testRemoveUnknownKey(): void
     {
-        $this->store->remove('foo');
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        self::assertSame(0, $this->connection->table(self::TABLE_NAME)->count());
+        $this->store->remove('key-2');
+
+        self::assertSame('key-1', $this->store->get('key-1')->id);
     }
 
-    public function testRemoveOnlyAffectsTheSubject(): void
+    public function testRemoveWithSubjectId(): void
     {
-        $this->store->store('foo', new CipherKey('foo-key', 'aes256', 'foo-iv'));
-        $this->store->store('bar', new CipherKey('bar-key', 'aes256', 'bar-iv'));
+        $this->store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
+        $this->store->store(new CipherKey('key-2', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-02 00:00:00')));
+        $this->store->store(new CipherKey('key-3', 'bar', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        $this->store->remove('foo');
-        $this->store->clear();
+        $this->store->removeWithSubjectId('foo');
 
-        self::assertSame('bar-key', $this->store->get('bar')->key);
+        self::assertSame('key-3', $this->store->currentKeyFor('bar')->id);
 
         $this->expectException(CipherKeyNotExists::class);
 
-        $this->store->get('foo');
+        $this->store->currentKeyFor('foo');
     }
 
-    public function testRemoveAndStoreAgain(): void
-    {
-        $this->store->store('foo', new CipherKey('first-key', 'aes256', 'first-iv'));
-        $this->store->remove('foo');
-        $this->store->store('foo', new CipherKey('second-key', 'aes256', 'second-iv'));
-        $this->store->clear();
-
-        self::assertSame('second-key', $this->store->get('foo')->key);
-    }
-
-    public function testMaxSubjectIdLength(): void
+    public function testMaxIdLength(): void
     {
         $id = str_repeat('a', 255);
+        $subjectId = str_repeat('b', 255);
 
-        $this->store->store($id, new CipherKey('the-key', 'aes256', 'the-iv'));
-        $this->store->clear();
+        $this->store->store(new CipherKey($id, $subjectId, 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        self::assertSame('the-key', $this->store->get($id)->key);
-    }
-
-    public function testUsesTheTableFromTheMigration(): void
-    {
-        // the shipped migration must create the table the configured store points at
-        $this->store->store('foo', new CipherKey('the-key', 'aes256', 'the-iv'));
-
-        self::assertSame(1, $this->connection->table(self::TABLE_NAME)->count());
+        self::assertSame($id, $this->store->currentKeyFor($subjectId)->id);
     }
 
     public function testCustomTableName(): void
     {
         // the schema comes from the migration, so its table is renamed instead of created
-        $this->connection->getSchemaBuilder()->rename(self::TABLE_NAME, 'custom_crypto_keys');
+        $this->connection->getSchemaBuilder()->rename('cryptography_keys', 'custom_cryptography_keys');
 
-        $store = new IlluminateCipherKeyStore($this->connection, 'custom_crypto_keys');
+        $store = new IlluminateCipherKeyStore($this->connection, 'custom_cryptography_keys');
 
-        $store->store('foo', new CipherKey('the-key', 'aes256', 'the-iv'));
-        $store->clear();
+        $store->store(new CipherKey('key-1', 'foo', 'the-key', 'aes-256-gcm', new DateTimeImmutable('2020-01-01 00:00:00')));
 
-        self::assertSame('the-key', $store->get('foo')->key);
-        self::assertSame(1, $this->connection->table('custom_crypto_keys')->count());
+        self::assertSame('key-1', $store->currentKeyFor('foo')->id);
+        self::assertSame(1, $this->connection->table('custom_cryptography_keys')->count());
     }
 }

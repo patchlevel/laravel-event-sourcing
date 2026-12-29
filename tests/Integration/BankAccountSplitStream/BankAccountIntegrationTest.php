@@ -5,11 +5,11 @@ declare(strict_types=1);
 namespace Patchlevel\LaravelEventSourcing\Tests\Integration\BankAccountSplitStream;
 
 use Illuminate\Database\Connection;
+use Patchlevel\EventSourcing\Message\Decorator\ChainMessageDecorator;
 use Patchlevel\EventSourcing\Message\Message;
 use Patchlevel\EventSourcing\Metadata\AggregateRoot\AggregateRootRegistry;
 use Patchlevel\EventSourcing\Metadata\Event\AttributeEventMetadataFactory;
 use Patchlevel\EventSourcing\Repository\DefaultRepositoryManager;
-use Patchlevel\EventSourcing\Repository\MessageDecorator\ChainMessageDecorator;
 use Patchlevel\EventSourcing\Repository\MessageDecorator\SplitStreamDecorator;
 use Patchlevel\EventSourcing\Schema\DoctrineSchemaDirector;
 use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
@@ -17,7 +17,11 @@ use Patchlevel\EventSourcing\Store\ArchivedHeader;
 use Patchlevel\EventSourcing\Store\DoctrineDbalStore;
 use Patchlevel\EventSourcing\Store\StreamDoctrineDbalStore;
 use Patchlevel\EventSourcing\Store\StreamStartHeader;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Boot;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Run;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Setup;
 use Patchlevel\EventSourcing\Subscription\Engine\DefaultSubscriptionEngine;
+use Patchlevel\EventSourcing\Subscription\Engine\StoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Store\InMemorySubscriptionStore;
 use Patchlevel\EventSourcing\Subscription\Subscriber\MetadataSubscriberAccessorRepository;
 use Patchlevel\LaravelEventSourcing\Store\StreamIlluminateStore;
@@ -46,7 +50,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccountProjector = new BankAccountProjector($this->connection);
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             new InMemorySubscriptionStore(),
             new MetadataSubscriberAccessorRepository([$bankAccountProjector]),
         );
@@ -63,8 +67,8 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $repository = $manager->get(BankAccount::class);
 
 
-        $engine->setup();
-        $engine->boot();
+        $engine->execute(new Setup());
+        $engine->execute(new Boot());
 
         $bankAccountId = AccountId::generate();
         $bankAccount = BankAccount::create($bankAccountId, 'John');
@@ -72,7 +76,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccount->addBalance(500);
         $repository->save($bankAccount);
 
-        $engine->run();
+        $engine->execute(new Run());
 
         $result = $this->connection->selectOne(
             'SELECT * FROM projection_bank_account WHERE id = ?',
@@ -112,7 +116,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccount->addBalance(200);
         $repository->save($bankAccount);
 
-        $engine->run();
+        $engine->execute(new Run());
 
         $result = $this->connection->selectOne(
             'SELECT * FROM projection_bank_account WHERE id = ?',
@@ -147,7 +151,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         self::assertInstanceOf(BalanceAdded::class, $bankAccount->appliedEvents[1]);
 
         /** @var list<Message> $messages */
-        $messages = iterator_to_array($store->load());
+        $messages = iterator_to_array($store->load(), false);
 
         self::assertCount(5, $messages);
 
@@ -171,7 +175,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccountProjector = new BankAccountProjector($this->connection);
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             new InMemorySubscriptionStore(),
             new MetadataSubscriberAccessorRepository([$bankAccountProjector]),
         );
@@ -188,8 +192,8 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $repository = $manager->get(BankAccount::class);
 
 
-        $engine->setup();
-        $engine->boot();
+        $engine->execute(new Setup());
+        $engine->execute(new Boot());
 
         $bankAccountId = AccountId::generate();
         $bankAccount = BankAccount::create($bankAccountId, 'John');
@@ -197,7 +201,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccount->addBalance(500);
         $repository->save($bankAccount);
 
-        $engine->run();
+        $engine->execute(new Run());
 
         $result = $this->connection->selectOne(
             'SELECT * FROM projection_bank_account WHERE id = ?',
@@ -236,7 +240,7 @@ final class BankAccountIntegrationTest extends IntegrationTestCase
         $bankAccount->addBalance(200);
         $repository->save($bankAccount);
 
-        $engine->run();
+        $engine->execute(new Run());
 
         $result = $this->connection->selectOne(
             'SELECT * FROM projection_bank_account WHERE id = ?',

@@ -30,7 +30,9 @@ abstract class IntegrationTestCase extends Orchestra
 
         Schema::dropIfExists('event_store');
         Schema::dropIfExists('subscriptions');
-        Schema::dropIfExists('crypto_keys');
+        Schema::dropIfExists('custom_subscriptions');
+        Schema::dropIfExists('custom_subscriptions_inbox');
+        Schema::dropIfExists('subscriptions_inbox');
         Schema::dropIfExists('cryptography_keys');
         $migration = require __DIR__ . '/../../database/migrations/0001_01_01_000000_create_eventsourcing_tables.php';
         $migration->up();

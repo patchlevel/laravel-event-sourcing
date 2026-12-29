@@ -1,6 +1,7 @@
 <?php
 
 use Patchlevel\EventSourcing\Repository\AggregateOutdated;
+use Patchlevel\EventSourcing\Store\AppendConditionNotMet;
 
 return [
     /*
@@ -30,7 +31,6 @@ return [
     |
     | Here you can configure the event store.
     | You can choose between different types of stores.
-    | dbal_aggregate (legacy): Store events in a single table with the aggregate and aggregate id.
     | dbal_stream: Store events in a single table with a stream id using dbal.
     | illuminate_stream (default, based on dbal_stream): Store events in a single table with a stream id using illuminate.
     | in_memory: Store events in memory.
@@ -176,52 +176,33 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Cryptography
-    |--------------------------------------------------------------------------
-    |
-    | Here you can enable or disable the cryptography.
-    | You can also define the algorithm for the cryptography.
-    | It is disabled by default, because it requires the openssl extension
-    | and has a performance impact due to registered listeners.
-    |
-    */
-    'cryptography' => [
-        'enabled' => false,
-        'store' => 'illuminate',
-        'options' => [
-            'table_name' => 'crypto_keys',
-        ],
-        'algorithm' => 'aes256',
-        'use_encrypted_field_name' => true,
-        'fallback_to_field_name' => false,
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
     | Hydrator
     |--------------------------------------------------------------------------
     |
-    | Here you can enable the extension based hydrator, which replaces the
-    | legacy metadata hydrator. It is built from extensions: cryptography and
-    | lifecycle are shipped and can be enabled below, your own extensions are
-    | listed under "extensions" or tagged with "event_sourcing.hydrator.extension".
+    | The hydrator is built from extensions: cryptography and lifecycle are
+    | shipped and can be enabled below, your own extensions are listed under
+    | "extensions" or tagged with "event_sourcing.hydrator.extension".
     |
-    | The cryptography extension replaces the cryptography above. If both are
-    | enabled, data encrypted by the legacy cryptography stays readable.
+    | Upcasters convert the stored data of old events. "before_encoding" gets the
+    | raw stored payload, "before_transform" the already decrypted one.
     |
-    | Your own guessers are only used by the legacy metadata hydrator, list them
-    | under "guessers" or tag them with "event_sourcing.hydrator.guesser".
-    | The extension based hydrator gets its guessers from extensions.
+    | List your own guessers under "guessers" or tag them
+    | with "event_sourcing.hydrator.guesser".
     |
     */
     'hydrator' => [
-        'enabled' => false,
         'default_lazy' => false,
         'extensions' => [
             // App\Hydrator\YourExtension::class
         ],
         'guessers' => [
             // App\Hydrator\YourGuesser::class
+        ],
+        'upcasters' => [
+            'before_encoding' => [],
+            'before_transform' => [
+                // App\Upcaster\YourUpcaster::class
+            ],
         ],
         'cryptography' => [
             'enabled' => false,
@@ -251,6 +232,7 @@ return [
             'max_retries' => 3,
             'exceptions' => [
                 AggregateOutdated::class,
+                AppendConditionNotMet::class,
             ],
         ],
     ],
@@ -301,16 +283,12 @@ return [
     |
     | Here you can define your own services.
     |
-    | Upcaster: Upcasters are used to convert old events to new events.
     | Message Decorator: Message Decorators are used to decorate messages.
     | Listener: Listeners are used to listen to events in the event bus.
     | Subscriber: Subscribers are used to subscribe to events for subscription engine.
     | Argument Resolver: Argument Resolvers are used to resolve arguments for subscribers.
     |
     */
-    'upcaster' => [
-        // App\Upcaster\YourUpcaster::class
-    ],
     'message_decorator' => [
         // App\MessageDecorator\YourMessageDecorator::class
     ],

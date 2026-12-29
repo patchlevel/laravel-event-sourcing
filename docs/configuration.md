@@ -229,7 +229,6 @@ Following store types are available:
 
 - `illuminate_stream` *default*
 - `dbal_stream`
-- `dbal_aggregate` *(deprecated)*
 - `in_memory`
 - `custom`
 
@@ -262,7 +261,7 @@ If you change the table name here, you have to change it in the migration as wel
 
 ### Read Only Mode
 
-For the `illuminate_stream`, `dbal_aggregate` and `dbal_stream` store types you can activate the read only mode.
+For the `illuminate_stream` and `dbal_stream` store types you can activate the read only mode.
 Readings are possible, but if you try to write, an exception `StoreIsReadOnly` is thrown.
 
 ```php
@@ -281,15 +280,13 @@ This is useful if you have maintenance work on the event store and you want to a
 
 If you want to migrate from your current store to a new store, you can use the following configuration.
 This registers a new store and a new cli command `event-sourcing:store:migrate`.
-You can define translators to translate the old events to the new store.
-Here is an example for a migration from `dbal_aggregate` to `dbal_stream`.
+You can define translators to change the messages during the migration.
+Here is an example that moves the events to a new table.
 
 ```php
-use Patchlevel\EventSourcing\Message\Translator\AggregateToStreamHeaderTranslator;
-
 return [
     'store' => [
-        'type' => 'dbal_aggregate',
+        'type' => 'dbal_stream',
         'read_only' => true,
         'options' => ['table_name' => 'old_store'],
         'migrate_to_new_store' => [
@@ -297,7 +294,7 @@ return [
             'type' => 'dbal_stream',
             'options' => ['table_name' => 'my_stream_store'],
             'translators' => [
-                AggregateToStreamHeaderTranslator::class,
+                // App\Translator\YourTranslator::class
             ],
         ],
     ],
@@ -540,16 +537,16 @@ This will be used if you don't define a retry configuration for a specific comma
 
 ```php
 use Patchlevel\EventSourcing\Repository\AggregateOutdated;
+use Patchlevel\EventSourcing\Store\AppendConditionNotMet;
 
 return [
-    'subscription' => [
-        'command_bus' => [
-            'enabled' => true,
-            'instant_retry' => [
-                'default_max_retries' => 3,
-                'default_exceptions' => [
-                    AggregateOutdated::class,
-                ],
+    'command_bus' => [
+        'enabled' => true,
+        'instant_retry' => [
+            'max_retries' => 3,
+            'exceptions' => [
+                AggregateOutdated::class,
+                AppendConditionNotMet::class,
             ],
         ],
     ],
@@ -614,61 +611,10 @@ final class Profile extends BasicAggregateRoot
 You can find out more about snapshots [here](/docs/event-sourcing/latest/snapshots).
 :::
 
-## Cryptography
-
-You can use the library to encrypt and decrypt sensitive data.
-For this you need to enable the crypto shredding.
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'use_encrypted_field_name' => true,
-        'fallback_to_field_name' => false,
-    ],
-];
-```
-:::tip
-You should activate `use_encrypted_field_name` to mark the fields that are encrypted.
-That allows you later to migrate not encrypted fields to encrypted fields.
-If you have already encrypted fields, you can activate `fallback_to_field_name` to use the old field name as fallback.
-:::
-
-If you want to use another algorithm, you can specify this here:
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'algorithm' => 'aes256',
-    ],
-];
-```
-The cipher keys are stored in the `crypto_keys` table.
-You can change the store implementation and the table name:
-
-```php
-return [
-    'cryptography' => [
-        'enabled' => true,
-        'store' => 'illuminate', // or 'dbal'
-        'options' => ['table_name' => 'crypto_keys'],
-    ],
-];
-```
-:::note
-You can find out more about sensitive data [here](/docs/event-sourcing/latest/personal-data).
-:::
-
 ## Hydrator
 
-You can enable the extension based hydrator, which replaces the legacy metadata hydrator.
+The hydrator converts events and snapshots to arrays and back. It is built from extensions.
 
-```php
-return [
-    'hydrator' => ['enabled' => true],
-];
-```
 ### Default Lazy
 
 You can enable lazy hydration by default. This means that values are only hydrated when they are accessed.
@@ -676,7 +622,6 @@ You can enable lazy hydration by default. This means that values are only hydrat
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'default_lazy' => true,
     ],
 ];
@@ -689,7 +634,6 @@ You can enable it and optionally choose the algorithm.
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'cryptography' => [
             'enabled' => true,
             'algorithm' => 'aes-128-gcm',
@@ -704,7 +648,6 @@ You can change the store implementation and the table name:
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'cryptography' => [
             'enabled' => true,
             'store' => 'illuminate', // or 'dbal'
@@ -713,11 +656,34 @@ return [
     ],
 ];
 ```
-:::tip
-If you switch from the [legacy cryptography](#cryptography), keep it enabled as well.
-Data it encrypted stays readable, new data is encrypted by the extension.
+:::note
+You can find out more about sensitive data [here](/docs/event-sourcing/latest/sensitive-data).
 :::
 
+### Upcasting
+
+Upcasters convert the stored data of old events. They have to implement `Patchlevel\Hydrator\Extension\Upcast\Upcaster`.
+
+```php
+use App\Upcaster\YourUpcaster;
+
+return [
+    'hydrator' => [
+        'upcasters' => [
+            'before_encoding' => [],
+            'before_transform' => [YourUpcaster::class],
+        ],
+    ],
+];
+```
+Upcasters under `before_transform` get the decrypted data, this is the right place for most of them.
+Upcasters under `before_encoding` get the data as it is stored, so sensitive data is still encrypted.
+
+Alternatively you can tag them in a service provider:
+
+```php
+$this->app->tag(YourUpcaster::class, ['event_sourcing.hydrator.upcaster.before_transform']);
+```
 ### Lifecycle
 
 You can enable the lifecycle extension to run lifecycle hooks during hydration.
@@ -725,7 +691,6 @@ You can enable the lifecycle extension to run lifecycle hooks during hydration.
 ```php
 return [
     'hydrator' => [
-        'enabled' => true,
         'lifecycle' => ['enabled' => true],
     ],
 ];
@@ -739,7 +704,6 @@ use App\Hydrator\YourExtension;
 
 return [
     'hydrator' => [
-        'enabled' => true,
         'extensions' => [YourExtension::class],
     ],
 ];
@@ -752,7 +716,7 @@ $this->app->tag(YourExtension::class, ['event_sourcing.hydrator.extension']);
 ### Custom Guessers
 
 A guesser picks a normalizer for a property without a normalizer attribute.
-The legacy metadata hydrator uses your own guessers before the built-in one.
+Your own guessers are used before the built-in one.
 They have to implement `Patchlevel\Hydrator\Guesser\Guesser`.
 
 ```php
@@ -769,11 +733,6 @@ Alternatively you can tag them in a service provider:
 ```php
 $this->app->tag(YourGuesser::class, ['event_sourcing.hydrator.guesser']);
 ```
-:::note
-The extension based hydrator does not use these guessers.
-Add them with an extension instead: `$builder->addGuesser(new YourGuesser())`.
-:::
-
 ## Clock
 
 The clock is used to return the current time as `DateTimeImmutable`.

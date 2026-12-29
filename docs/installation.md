@@ -38,9 +38,10 @@ And then run the migrations:
 ```bash
 php artisan migrate
 ```
-The migration creates the `event_store`, `subscriptions` and `crypto_keys` tables.
+The migration creates the `event_store`, `subscriptions` and `subscriptions_inbox` tables.
 It is published into your application, so you can edit it like any other migration,
-for example to remove the `crypto_keys` table if you don't use [cryptography](configuration.md#cryptography).
+for example to uncomment the `cryptography_keys` table if you use [cryptography](configuration.md#cryptography).
+
 :::warning
 The migration uses the default table names.
 If you change one of them in the config, you have to adjust the published migration accordingly.

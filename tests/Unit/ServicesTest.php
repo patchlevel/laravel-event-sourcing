@@ -15,6 +15,7 @@ use Patchlevel\EventSourcing\Console\Command\ShowCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionBootCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionPauseCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionReactivateCommand;
+use Patchlevel\EventSourcing\Console\Command\SubscriptionRefreshCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionRemoveCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionRunCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionSetupCommand;
@@ -27,6 +28,8 @@ use Patchlevel\EventSourcing\EventBus\DefaultConsumer;
 use Patchlevel\EventSourcing\EventBus\DefaultEventBus;
 use Patchlevel\EventSourcing\EventBus\EventBus;
 use Patchlevel\EventSourcing\EventBus\ListenerProvider;
+use Patchlevel\EventSourcing\Message\Decorator\ChainMessageDecorator;
+use Patchlevel\EventSourcing\Message\Decorator\MessageDecorator;
 use Patchlevel\EventSourcing\Message\Serializer\DefaultHeadersSerializer;
 use Patchlevel\EventSourcing\Message\Serializer\HeadersSerializer;
 use Patchlevel\EventSourcing\Metadata\AggregateRoot\AggregateRootMetadataAwareMetadataFactory;
@@ -42,22 +45,18 @@ use Patchlevel\EventSourcing\Metadata\Subscriber\AttributeSubscriberMetadataFact
 use Patchlevel\EventSourcing\Metadata\Subscriber\SubscriberMetadataFactory;
 use Patchlevel\EventSourcing\QueryBus\QueryBus;
 use Patchlevel\EventSourcing\QueryBus\SyncQueryBus;
-use Patchlevel\EventSourcing\Repository\MessageDecorator\ChainMessageDecorator;
-use Patchlevel\EventSourcing\Repository\MessageDecorator\MessageDecorator;
 use Patchlevel\EventSourcing\Repository\MessageDecorator\SplitStreamDecorator;
 use Patchlevel\EventSourcing\Repository\RepositoryManager;
 use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
 use Patchlevel\EventSourcing\Serializer\Encoder\Encoder;
 use Patchlevel\EventSourcing\Serializer\Encoder\JsonEncoder;
 use Patchlevel\EventSourcing\Serializer\EventSerializer;
-use Patchlevel\EventSourcing\Serializer\Upcast\Upcaster;
-use Patchlevel\EventSourcing\Serializer\Upcast\UpcasterChain;
 use Patchlevel\EventSourcing\Snapshot\DefaultSnapshotStore;
 use Patchlevel\EventSourcing\Snapshot\SnapshotStore;
 use Patchlevel\EventSourcing\Store\Store;
-use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Cleaner;
 use Patchlevel\EventSourcing\Subscription\Cleanup\DefaultCleaner;
+use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\GapResolverStoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\MessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
@@ -66,16 +65,11 @@ use Patchlevel\EventSourcing\Subscription\RetryStrategy\RetryStrategyRepository;
 use Patchlevel\EventSourcing\Subscription\Store\SubscriptionStore;
 use Patchlevel\EventSourcing\Subscription\Subscriber\MetadataSubscriberAccessorRepository;
 use Patchlevel\EventSourcing\Subscription\Subscriber\SubscriberAccessorRepository;
-use Patchlevel\EventSourcing\Subscription\Subscriber\SubscriberHelper;
-use Patchlevel\Hydrator\Cryptography\Cipher\Cipher;
-use Patchlevel\Hydrator\Cryptography\Cipher\CipherKeyFactory;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipher;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipherKeyFactory;
-use Patchlevel\Hydrator\Cryptography\PayloadCryptographer;
-use Patchlevel\Hydrator\Cryptography\PersonalDataPayloadCryptographer;
-use Patchlevel\Hydrator\Cryptography\Store\CipherKeyStore;
+use Patchlevel\Hydrator\Extension\Cryptography\BaseCryptographer;
+use Patchlevel\Hydrator\Extension\Cryptography\Cryptographer;
+use Patchlevel\Hydrator\Extension\Cryptography\Store\CipherKeyStore;
 use Patchlevel\Hydrator\Hydrator;
-use Patchlevel\Hydrator\MetadataHydrator;
+use Patchlevel\Hydrator\StackHydrator;
 use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Middleware\AutoSetupMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
@@ -98,7 +92,7 @@ final class ServicesTest extends TestCase
     public function testServiceIsAvailable(string $serviceClass, string $concreteClass): void
     {
         $this->setConfig('event-sourcing.event_bus.enabled', true);
-        $this->setConfig('event-sourcing.cryptography.enabled', true);
+        $this->setConfig('event-sourcing.hydrator.cryptography.enabled', true);
 
         $service = $this->app->get($serviceClass);
 
@@ -125,7 +119,7 @@ final class ServicesTest extends TestCase
         yield [EventSerializer::class, DefaultEventSerializer::class];
         yield [MessageHeaderRegistry::class, MessageHeaderRegistry::class];
         yield [HeadersSerializer::class, DefaultHeadersSerializer::class];
-        yield [Hydrator::class, MetadataHydrator::class];
+        yield [Hydrator::class, StackHydrator::class];
         yield ['event_sourcing.clock', SystemClock::class];
         yield [AggregateRootRegistry::class, AggregateRootRegistry::class];
         yield [RepositoryManager::class, RunSubscriptionEngineRepositoryManager::class];
@@ -133,7 +127,6 @@ final class ServicesTest extends TestCase
         yield [ShowAggregateCommand::class, ShowAggregateCommand::class];
         yield [WatchCommand::class, WatchCommand::class];
         yield [DebugCommand::class, DebugCommand::class];
-        yield [Upcaster::class, UpcasterChain::class];
         yield [MessageDecorator::class, ChainMessageDecorator::class];
         yield [SplitStreamDecorator::class, SplitStreamDecorator::class];
         yield [CommandBus::class, InstantRetryCommandBus::class];
@@ -144,7 +137,6 @@ final class ServicesTest extends TestCase
         yield [EventBus::class, DefaultEventBus::class];
         yield [SnapshotStore::class, DefaultSnapshotStore::class];
         yield [RetryStrategyRepository::class, RetryStrategyRepository::class];
-        yield [SubscriberHelper::class, SubscriberHelper::class];
         yield [SubscriptionStore::class, IlluminateSubscriptionStore::class];
         yield [Cleaner::class, DefaultCleaner::class];
         yield [IlluminateCleanupTaskHandler::class, IlluminateCleanupTaskHandler::class];
@@ -161,10 +153,9 @@ final class ServicesTest extends TestCase
         yield [SubscriptionStatusCommand::class, SubscriptionStatusCommand::class];
         yield [SubscriptionPauseCommand::class, SubscriptionPauseCommand::class];
         yield [SubscriptionReactivateCommand::class, SubscriptionReactivateCommand::class];
-        yield [CipherKeyFactory::class, OpensslCipherKeyFactory::class];
+        yield [SubscriptionRefreshCommand::class, SubscriptionRefreshCommand::class];
+        yield [Cryptographer::class, BaseCryptographer::class];
         yield [CipherKeyStore::class, IlluminateCipherKeyStore::class];
-        yield [Cipher::class, OpensslCipher::class];
-        yield [PayloadCryptographer::class, PersonalDataPayloadCryptographer::class];
     }
 
     public function testIlluminateConnectionIdsAreAliases(): void

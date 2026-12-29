@@ -31,6 +31,7 @@ use Patchlevel\EventSourcing\Console\Command\StoreMigrateCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionBootCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionPauseCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionReactivateCommand;
+use Patchlevel\EventSourcing\Console\Command\SubscriptionRefreshCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionRemoveCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionRunCommand;
 use Patchlevel\EventSourcing\Console\Command\SubscriptionSetupCommand;
@@ -39,13 +40,14 @@ use Patchlevel\EventSourcing\Console\Command\SubscriptionTeardownCommand;
 use Patchlevel\EventSourcing\Console\Command\WatchCommand;
 use Patchlevel\EventSourcing\Console\DoctrineHelper;
 use Patchlevel\EventSourcing\Cryptography\DoctrineCipherKeyStore;
-use Patchlevel\EventSourcing\Cryptography\ExtensionDoctrineCipherKeyStore;
 use Patchlevel\EventSourcing\EventBus\AttributeListenerProvider;
 use Patchlevel\EventSourcing\EventBus\Consumer;
 use Patchlevel\EventSourcing\EventBus\DefaultConsumer;
 use Patchlevel\EventSourcing\EventBus\DefaultEventBus;
 use Patchlevel\EventSourcing\EventBus\EventBus;
 use Patchlevel\EventSourcing\EventBus\ListenerProvider;
+use Patchlevel\EventSourcing\Message\Decorator\ChainMessageDecorator;
+use Patchlevel\EventSourcing\Message\Decorator\MessageDecorator;
 use Patchlevel\EventSourcing\Message\Serializer\DefaultHeadersSerializer;
 use Patchlevel\EventSourcing\Message\Serializer\HeadersSerializer;
 use Patchlevel\EventSourcing\Metadata\AggregateRoot\AggregateRootMetadataAwareMetadataFactory;
@@ -70,8 +72,6 @@ use Patchlevel\EventSourcing\QueryBus\QueryBus;
 use Patchlevel\EventSourcing\QueryBus\ServiceHandlerProvider;
 use Patchlevel\EventSourcing\QueryBus\SyncQueryBus;
 use Patchlevel\EventSourcing\Repository\DefaultRepositoryManager;
-use Patchlevel\EventSourcing\Repository\MessageDecorator\ChainMessageDecorator;
-use Patchlevel\EventSourcing\Repository\MessageDecorator\MessageDecorator;
 use Patchlevel\EventSourcing\Repository\MessageDecorator\SplitStreamDecorator;
 use Patchlevel\EventSourcing\Repository\RepositoryManager;
 use Patchlevel\EventSourcing\Schema\ChainDoctrineSchemaConfigurator;
@@ -82,16 +82,12 @@ use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
 use Patchlevel\EventSourcing\Serializer\Encoder\Encoder;
 use Patchlevel\EventSourcing\Serializer\Encoder\JsonEncoder;
 use Patchlevel\EventSourcing\Serializer\EventSerializer;
-use Patchlevel\EventSourcing\Serializer\Upcast\Upcaster;
-use Patchlevel\EventSourcing\Serializer\Upcast\UpcasterChain;
 use Patchlevel\EventSourcing\Snapshot\DefaultSnapshotStore;
 use Patchlevel\EventSourcing\Snapshot\SnapshotStore;
-use Patchlevel\EventSourcing\Store\DoctrineDbalStore;
 use Patchlevel\EventSourcing\Store\InMemoryStore;
 use Patchlevel\EventSourcing\Store\ReadOnlyStore;
 use Patchlevel\EventSourcing\Store\Store;
 use Patchlevel\EventSourcing\Store\StreamDoctrineDbalStore;
-use Patchlevel\EventSourcing\Store\StreamReadOnlyStore;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Cleaner;
 use Patchlevel\EventSourcing\Subscription\Cleanup\Dbal\DbalCleanupTaskHandler;
 use Patchlevel\EventSourcing\Subscription\Cleanup\DefaultCleaner;
@@ -115,31 +111,20 @@ use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\MessageArg
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\RecordedOnArgumentResolver;
 use Patchlevel\EventSourcing\Subscription\Subscriber\MetadataSubscriberAccessorRepository;
 use Patchlevel\EventSourcing\Subscription\Subscriber\SubscriberAccessorRepository;
-use Patchlevel\EventSourcing\Subscription\Subscriber\SubscriberHelper;
 use Patchlevel\Hydrator\CoreExtension;
-use Patchlevel\Hydrator\Cryptography\Cipher\Cipher;
-use Patchlevel\Hydrator\Cryptography\Cipher\CipherKeyFactory;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipher;
-use Patchlevel\Hydrator\Cryptography\Cipher\OpensslCipherKeyFactory;
-use Patchlevel\Hydrator\Cryptography\PayloadCryptographer;
-use Patchlevel\Hydrator\Cryptography\PersonalDataPayloadCryptographer;
-use Patchlevel\Hydrator\Cryptography\Store\CipherKeyStore;
 use Patchlevel\Hydrator\Extension;
 use Patchlevel\Hydrator\Extension\Cryptography\BaseCryptographer;
 use Patchlevel\Hydrator\Extension\Cryptography\Cryptographer;
 use Patchlevel\Hydrator\Extension\Cryptography\CryptographyExtension;
-use Patchlevel\Hydrator\Extension\Cryptography\Store\CipherKeyStore as ExtensionCipherKeyStore;
+use Patchlevel\Hydrator\Extension\Cryptography\Store\CipherKeyStore;
 use Patchlevel\Hydrator\Extension\Lifecycle\LifecycleExtension;
-use Patchlevel\Hydrator\Guesser\BuiltInGuesser;
-use Patchlevel\Hydrator\Guesser\ChainGuesser;
+use Patchlevel\Hydrator\Extension\Upcast\Upcaster;
+use Patchlevel\Hydrator\Extension\Upcast\UpcastExtension;
 use Patchlevel\Hydrator\Guesser\Guesser;
 use Patchlevel\Hydrator\Hydrator;
-use Patchlevel\Hydrator\Metadata\AttributeMetadataFactory;
-use Patchlevel\Hydrator\MetadataHydrator;
 use Patchlevel\Hydrator\StackHydratorBuilder;
 use Patchlevel\LaravelEventSourcing\Console\CacheClearCommand;
 use Patchlevel\LaravelEventSourcing\Console\CacheCommand;
-use Patchlevel\LaravelEventSourcing\Cryptography\ExtensionIlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Middleware\AutoSetupMiddleware;
 use Patchlevel\LaravelEventSourcing\Middleware\EventSourcingMiddleware;
@@ -198,6 +183,7 @@ class EventSourcingServiceProvider extends ServiceProvider
             SubscriptionStatusCommand::class,
             SubscriptionPauseCommand::class,
             SubscriptionReactivateCommand::class,
+            SubscriptionRefreshCommand::class,
             StoreMigrateCommand::class,
             CacheCommand::class,
             CacheClearCommand::class,
@@ -227,10 +213,10 @@ class EventSourcingServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__ . '/../config/event-sourcing.php', 'event-sourcing');
+        $this->assertNoRemovedConfig();
 
         $this->registerCache();
         $this->registerHydrator();
-        $this->registerUpcaster();
         $this->registerSerializer();
         $this->registerMessageDecorator();
         $this->registerCommandBus();
@@ -246,10 +232,28 @@ class EventSourcingServiceProvider extends ServiceProvider
         $this->registerSchema();
         $this->registerMessageLoader();
         $this->registerSubscription();
-        $this->registerCryptography();
         // do we want to add doctrine migrations?
         // $this->registerValueResolver(); in symf bundle we have an id route resolver - this seems not easy possible
         $this->registerStoreMigration();
+    }
+
+    /**
+     * A config that was published for 1.x may still contain options that no longer have an effect.
+     * Ignoring these would store sensitive data unencrypted or skip upcasters without any notice.
+     */
+    private function assertNoRemovedConfig(): void
+    {
+        if (config('event-sourcing.cryptography.enabled')) {
+            throw new InvalidArgumentException(
+                'The config "event-sourcing.cryptography" has been removed. Use "event-sourcing.hydrator.cryptography" instead.',
+            );
+        }
+
+        if (config('event-sourcing.upcaster')) {
+            throw new InvalidArgumentException(
+                'The config "event-sourcing.upcaster" has been removed. Use "event-sourcing.hydrator.upcasters" instead.',
+            );
+        }
     }
 
     /**
@@ -443,21 +447,6 @@ class EventSourcingServiceProvider extends ServiceProvider
             /** @var array<string, mixed> $options */
             $options = config('event-sourcing.store.options');
 
-            if ($type === 'dbal_aggregate') {
-                $store = new DoctrineDbalStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    $options,
-                );
-
-                if (config('event-sourcing.store.read_only')) {
-                    $store = new ReadOnlyStore($store, app('log'));
-                }
-
-                return $store;
-            }
-
             if ($type === 'dbal_stream') {
                 $store = new StreamDoctrineDbalStore(
                     app('event_sourcing.connection'),
@@ -468,7 +457,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 );
 
                 if (config('event-sourcing.store.read_only')) {
-                    $store = new StreamReadOnlyStore($store, app('log'));
+                    $store = new ReadOnlyStore($store, app('log'));
                 }
 
                 return $store;
@@ -484,7 +473,7 @@ class EventSourcingServiceProvider extends ServiceProvider
                 );
 
                 if (config('event-sourcing.store.read_only')) {
-                    $store = new StreamReadOnlyStore($store, app('log'));
+                    $store = new ReadOnlyStore($store, app('log'));
                 }
 
                 return $store;
@@ -523,7 +512,6 @@ class EventSourcingServiceProvider extends ServiceProvider
                 app(EventRegistry::class),
                 app(Hydrator::class),
                 app(Encoder::class),
-                app(Upcaster::class),
             );
         });
 
@@ -542,29 +530,6 @@ class EventSourcingServiceProvider extends ServiceProvider
 
     private function registerHydrator(): void
     {
-        if (!config('event-sourcing.hydrator.enabled')) { // legacy MetadataHydrator
-            /** @var list<class-string<Guesser>> $guessers */
-            $guessers = config('event-sourcing.hydrator.guessers');
-
-            if ($guessers !== []) {
-                $this->app->tag($guessers, ['event_sourcing.hydrator.guesser']);
-            }
-
-            $this->app->singleton(Hydrator::class, static function () {
-                return new MetadataHydrator(
-                    new AttributeMetadataFactory(
-                        guesser: new ChainGuesser([
-                            ...app()->tagged('event_sourcing.hydrator.guesser'),
-                            new BuiltInGuesser(),
-                        ]),
-                    ),
-                    config('event-sourcing.cryptography.enabled') ? app(PayloadCryptographer::class) : null,
-                );
-            });
-
-            return;
-        }
-
         $this->app->singleton(CoreExtension::class);
         $this->app->tag(CoreExtension::class, ['event_sourcing.hydrator.extension']);
 
@@ -575,6 +540,32 @@ class EventSourcingServiceProvider extends ServiceProvider
         if (config('event-sourcing.hydrator.lifecycle.enabled')) {
             $this->app->singleton(LifecycleExtension::class);
             $this->app->tag(LifecycleExtension::class, ['event_sourcing.hydrator.extension']);
+        }
+
+        /** @var list<class-string<Upcaster>> $beforeEncoding */
+        $beforeEncoding = config('event-sourcing.hydrator.upcasters.before_encoding', []);
+        $this->app->tag($beforeEncoding, ['event_sourcing.hydrator.upcaster.before_encoding']);
+
+        /** @var list<class-string<Upcaster>> $beforeTransform */
+        $beforeTransform = config('event-sourcing.hydrator.upcasters.before_transform', []);
+        $this->app->tag($beforeTransform, ['event_sourcing.hydrator.upcaster.before_transform']);
+
+        $this->app->singleton(UpcastExtension::class, static function () {
+            /** @var list<Upcaster> $beforeEncoding */
+            $beforeEncoding = [...app()->tagged('event_sourcing.hydrator.upcaster.before_encoding')];
+
+            /** @var list<Upcaster> $beforeTransform */
+            $beforeTransform = [...app()->tagged('event_sourcing.hydrator.upcaster.before_transform')];
+
+            return new UpcastExtension($beforeEncoding, $beforeTransform);
+        });
+        $this->app->tag(UpcastExtension::class, ['event_sourcing.hydrator.extension']);
+
+        /** @var list<class-string<Guesser>> $guessers */
+        $guessers = config('event-sourcing.hydrator.guessers');
+
+        if ($guessers !== []) {
+            $this->app->tag($guessers, ['event_sourcing.hydrator.guesser']);
         }
 
         /** @var list<class-string<Extension>> $extensions */
@@ -597,6 +588,11 @@ class EventSourcingServiceProvider extends ServiceProvider
                 $builder->useExtension($extension);
             }
 
+            /** @var Guesser $guesser */
+            foreach (app()->tagged('event_sourcing.hydrator.guesser') as $guesser) {
+                $builder->addGuesser($guesser);
+            }
+
             return $builder;
         });
 
@@ -611,12 +607,12 @@ class EventSourcingServiceProvider extends ServiceProvider
         $storeType = config('event-sourcing.hydrator.cryptography.store');
 
         if ($storeType === 'dbal') {
-            $storeCallback = static fn () => new ExtensionDoctrineCipherKeyStore(
+            $storeCallback = static fn () => new DoctrineCipherKeyStore(
                 app('event_sourcing.connection'),
                 $tableName,
             );
         } elseif ($storeType === 'illuminate') {
-            $storeCallback = static fn () => new ExtensionIlluminateCipherKeyStore(
+            $storeCallback = static fn () => new IlluminateCipherKeyStore(
                 app('event_sourcing.connection'),
                 $tableName,
             );
@@ -624,27 +620,24 @@ class EventSourcingServiceProvider extends ServiceProvider
             throw new InvalidArgumentException('Hydrator cryptography store type is unknown.');
         }
 
-        $this->app->singleton(ExtensionCipherKeyStore::class, $storeCallback);
+        $this->app->singleton(CipherKeyStore::class, $storeCallback);
 
         if ($storeType === 'dbal') {
-            $this->app->tag(ExtensionCipherKeyStore::class, ['event_sourcing.doctrine_schema_configurator']);
+            $this->app->tag(CipherKeyStore::class, ['event_sourcing.doctrine_schema_configurator']);
         }
 
         $this->app->singleton(
             Cryptographer::class,
             static fn () => BaseCryptographer::createWithOpenssl(
-                app(ExtensionCipherKeyStore::class),
+                app(CipherKeyStore::class),
                 config('event-sourcing.hydrator.cryptography.algorithm'),
             ),
         );
 
-        // the legacy cryptographer keeps data readable that was encrypted before the switch
         $this->app->singleton(
             CryptographyExtension::class,
             static fn () => new CryptographyExtension(
                 app(Cryptographer::class),
-                config('event-sourcing.cryptography.enabled') ? app(PayloadCryptographer::class) : null,
-                true,
             ),
         );
 
@@ -782,20 +775,6 @@ class EventSourcingServiceProvider extends ServiceProvider
             return new DebugCommand(
                 app(AggregateRootRegistry::class),
                 app(EventRegistry::class),
-            );
-        });
-    }
-
-    private function registerUpcaster(): void
-    {
-        /** @var class-string $class */
-        foreach (config('event-sourcing.upcaster') as $class) {
-            $this->app->tag($class, 'event_sourcing.upcaster');
-        }
-
-        $this->app->singleton(Upcaster::class, function () {
-            return new UpcasterChain(
-                $this->app->tagged('event_sourcing.upcaster'),
             );
         });
     }
@@ -943,12 +922,6 @@ class EventSourcingServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->singleton(SubscriberHelper::class, static function () {
-            return new SubscriberHelper(
-                app(SubscriberMetadataFactory::class),
-            );
-        });
-
         $subscriptionStoreType = config('event-sourcing.subscription.store.type');
 
         if ($subscriptionStoreType === 'custom') {
@@ -1004,18 +977,18 @@ class EventSourcingServiceProvider extends ServiceProvider
             return new MetadataSubscriberAccessorRepository(
                 $this->app->tagged('event_sourcing.subscriber'),
                 app(SubscriberMetadataFactory::class),
-                $this->app->tagged('event_sourcing.argument_resolver'),
             );
         });
 
-        $this->app->singleton(SubscriptionEngine::class, static function () {
+        $this->app->singleton(SubscriptionEngine::class, function () {
             return new DefaultSubscriptionEngine(
-                app(Store::class),
+                app(MessageLoader::class),
                 app(SubscriptionStore::class),
                 app(SubscriberAccessorRepository::class),
                 app(RetryStrategyRepository::class),
                 app('log'),
                 app(Cleaner::class),
+                argumentResolvers: $this->app->tagged('event_sourcing.argument_resolver'),
             );
         });
 
@@ -1127,6 +1100,11 @@ class EventSourcingServiceProvider extends ServiceProvider
             SubscriptionReactivateCommand::class,
             static fn () => new SubscriptionReactivateCommand(app(SubscriptionEngine::class)),
         );
+
+        $this->app->singleton(
+            SubscriptionRefreshCommand::class,
+            static fn () => new SubscriptionRefreshCommand(app(SubscriptionEngine::class)),
+        );
     }
 
     /**
@@ -1174,56 +1152,6 @@ class EventSourcingServiceProvider extends ServiceProvider
         });
     }
 
-    private function registerCryptography(): void
-    {
-        if (!config('event-sourcing.cryptography.enabled')) {
-            return;
-        }
-
-        $this->app->singleton(
-            CipherKeyFactory::class,
-            static fn () => new OpensslCipherKeyFactory(config('event-sourcing.cryptography.algorithm')),
-        );
-
-        /** @var string $tableName */
-        $tableName = config('event-sourcing.cryptography.options.table_name') ?? 'crypto_keys';
-
-        $cryptographyStoreType = config('event-sourcing.cryptography.store');
-
-        if ($cryptographyStoreType === 'dbal') {
-            $storeCallback = static fn () => new DoctrineCipherKeyStore(
-                app('event_sourcing.connection'),
-                $tableName,
-            );
-        } elseif ($cryptographyStoreType === 'illuminate') {
-            $storeCallback = static fn () => new IlluminateCipherKeyStore(
-                app('event_sourcing.connection'),
-                $tableName,
-            );
-        } else {
-            throw new InvalidArgumentException('Cryptography store type is unknown.');
-        }
-
-        $this->app->singleton(CipherKeyStore::class, $storeCallback);
-
-        if ($cryptographyStoreType === 'dbal') {
-            $this->app->tag(CipherKeyStore::class, ['event_sourcing.doctrine_schema_configurator']);
-        }
-
-        $this->app->singleton(Cipher::class, static fn () => new OpensslCipher());
-
-        $this->app->singleton(
-            PayloadCryptographer::class,
-            static fn () => new PersonalDataPayloadCryptographer(
-                app(CipherKeyStore::class),
-                app(CipherKeyFactory::class),
-                app(Cipher::class),
-                config('event-sourcing.cryptography.use_encrypted_field_name'),
-                config('event-sourcing.cryptography.fallback_to_field_name'),
-            ),
-        );
-    }
-
     private function registerStoreMigration(): void
     {
         if (!config('event-sourcing.store.migrate_to_new_store.enabled')) {
@@ -1250,16 +1178,6 @@ class EventSourcingServiceProvider extends ServiceProvider
                     [],
                     app(EventRegistry::class),
                     app('event_sourcing.clock'),
-                ),
-            );
-        } elseif ($storeType === 'dbal_aggregate') {
-            $this->app->singleton(
-                $id,
-                static fn () => new DoctrineDbalStore(
-                    app('event_sourcing.connection'),
-                    app(EventSerializer::class),
-                    app(HeadersSerializer::class),
-                    config('event-sourcing.store.migrate_to_new_store.options'),
                 ),
             );
         } elseif ($storeType === 'dbal_stream') {

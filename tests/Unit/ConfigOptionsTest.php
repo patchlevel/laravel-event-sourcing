@@ -7,16 +7,16 @@ namespace Patchlevel\LaravelEventSourcing\Tests\Unit;
 use InvalidArgumentException;
 use Patchlevel\EventSourcing\Console\Command\StoreMigrateCommand;
 use Patchlevel\EventSourcing\Store\InMemoryStore;
+use Patchlevel\EventSourcing\Store\ReadOnlyStore;
 use Patchlevel\EventSourcing\Store\Store;
-use Patchlevel\EventSourcing\Store\StreamReadOnlyStore;
 use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\ThrowOnErrorSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\RetryStrategy\ClockBasedRetryStrategy;
 use Patchlevel\EventSourcing\Subscription\RetryStrategy\NoRetryStrategy;
 use Patchlevel\EventSourcing\Subscription\RetryStrategy\RetryStrategyRepository;
-use Patchlevel\Hydrator\Cryptography\Store\CipherKeyStore;
-use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
+use Patchlevel\Hydrator\Hydrator;
+use Patchlevel\Hydrator\StackHydrator;
 use Patchlevel\LaravelEventSourcing\Store\StreamIlluminateStore;
 
 final class ConfigOptionsTest extends TestCase
@@ -30,7 +30,7 @@ final class ConfigOptionsTest extends TestCase
     {
         $this->setConfig('event-sourcing.store.read_only', true);
 
-        self::assertInstanceOf(StreamReadOnlyStore::class, $this->app->get(Store::class));
+        self::assertInstanceOf(ReadOnlyStore::class, $this->app->get(Store::class));
     }
 
     public function testStoreMigrationIsNotRegisteredByDefault(): void
@@ -135,24 +135,32 @@ final class ConfigOptionsTest extends TestCase
         self::assertInstanceOf(NoRetryStrategy::class, $repository->get('no_retry'));
     }
 
-    public function testCryptographyTableNameIsConfigurable(): void
+    public function testRemovedCryptographyConfigIsRejected(): void
     {
-        $this->setConfig('event-sourcing.cryptography.enabled', true);
-        $this->setConfig('event-sourcing.cryptography.options.table_name', 'my_keys');
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Use "event-sourcing.hydrator.cryptography" instead.');
 
-        $store = $this->app->get(CipherKeyStore::class);
-
-        self::assertInstanceOf(IlluminateCipherKeyStore::class, $store);
-        self::assertSame('my_keys', (fn () => $this->tableName)->call($store));
+        $this->setConfig('event-sourcing.cryptography', ['enabled' => true]);
     }
 
-    public function testCryptographyDefaultTableNameMatchesTheMigration(): void
+    public function testRemovedUpcasterConfigIsRejected(): void
     {
-        $this->setConfig('event-sourcing.cryptography.enabled', true);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('Use "event-sourcing.hydrator.upcasters" instead.');
 
-        $store = $this->app->get(CipherKeyStore::class);
+        $this->setConfig('event-sourcing.upcaster', ['App\Upcaster\YourUpcaster']);
+    }
 
-        self::assertInstanceOf(IlluminateCipherKeyStore::class, $store);
-        self::assertSame('crypto_keys', (fn () => $this->tableName)->call($store));
+    public function testConfigWithoutUpcasters(): void
+    {
+        $this->setConfig('event-sourcing.hydrator', [
+            'default_lazy' => false,
+            'extensions' => [],
+            'guessers' => [],
+            'cryptography' => ['enabled' => false],
+            'lifecycle' => ['enabled' => false],
+        ]);
+
+        self::assertInstanceOf(StackHydrator::class, $this->app->get(Hydrator::class));
     }
 }

@@ -5,22 +5,21 @@ declare(strict_types=1);
 namespace Patchlevel\LaravelEventSourcing\Tests\Unit;
 
 use InvalidArgumentException;
-use Patchlevel\EventSourcing\Cryptography\ExtensionDoctrineCipherKeyStore;
+use Patchlevel\EventSourcing\Cryptography\DoctrineCipherKeyStore;
 use Patchlevel\Hydrator\Extension\Cryptography\Cryptographer;
 use Patchlevel\Hydrator\Extension\Cryptography\CryptographyMiddleware;
-use Patchlevel\Hydrator\Extension\Cryptography\LegacyCryptographyDecryptMiddleware;
 use Patchlevel\Hydrator\Extension\Cryptography\Store\CipherKeyStore;
 use Patchlevel\Hydrator\Extension\Lifecycle\LifecycleMiddleware;
 use Patchlevel\Hydrator\Extension\Upcast\UpcastMiddleware;
 use Patchlevel\Hydrator\Hydrator;
-use Patchlevel\Hydrator\MetadataHydrator;
 use Patchlevel\Hydrator\Middleware\Middleware;
 use Patchlevel\Hydrator\Middleware\TransformMiddleware;
 use Patchlevel\Hydrator\StackHydrator;
 use Patchlevel\Hydrator\StackHydratorBuilder;
-use Patchlevel\LaravelEventSourcing\Cryptography\ExtensionIlluminateCipherKeyStore;
+use Patchlevel\LaravelEventSourcing\Cryptography\IlluminateCipherKeyStore;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\DummyGuesser;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\DummyHydratorExtension;
+use Patchlevel\LaravelEventSourcing\Tests\Fixtures\DummyUpcaster;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\HydratorAddress;
 use Patchlevel\LaravelEventSourcing\Tests\Fixtures\HydratorPerson;
 
@@ -28,20 +27,7 @@ use function array_map;
 
 final class HydratorTest extends TestCase
 {
-    public function testLegacyHydratorByDefault(): void
-    {
-        self::assertInstanceOf(MetadataHydrator::class, $this->app->get(Hydrator::class));
-        self::assertFalse($this->app->bound(StackHydratorBuilder::class));
-    }
-
-    public function testLegacyHydratorFallsBackToTheObjectNormalizer(): void
-    {
-        $data = $this->app->get(Hydrator::class)->extract(new HydratorPerson('John', new HydratorAddress('Berlin')));
-
-        self::assertSame(['name' => 'John', 'address' => ['city' => 'Berlin']], $data);
-    }
-
-    public function testLegacyHydratorWithGuesserFromConfig(): void
+    public function testGuesserFromConfig(): void
     {
         $this->setConfig('event-sourcing.hydrator.guessers', [DummyGuesser::class]);
 
@@ -50,7 +36,7 @@ final class HydratorTest extends TestCase
         self::assertSame(['name' => 'John', 'address' => 'Berlin'], $data);
     }
 
-    public function testLegacyHydratorWithTaggedGuesser(): void
+    public function testTaggedGuesser(): void
     {
         $this->app->tag(DummyGuesser::class, ['event_sourcing.hydrator.guesser']);
 
@@ -62,10 +48,36 @@ final class HydratorTest extends TestCase
         self::assertEquals(new HydratorPerson('John', new HydratorAddress('Berlin')), $person);
     }
 
+    public function testUpcasterFromConfig(): void
+    {
+        $this->setConfig('event-sourcing.hydrator.upcasters', [
+            'before_encoding' => [DummyUpcaster::class],
+            'before_transform' => [],
+        ]);
+
+        $person = $this->app->get(Hydrator::class)->hydrate(
+            HydratorPerson::class,
+            ['old_name' => 'John', 'address' => ['city' => 'Berlin']],
+        );
+
+        self::assertEquals(new HydratorPerson('John', new HydratorAddress('Berlin')), $person);
+        self::assertSame([UpcastMiddleware::class, TransformMiddleware::class], $this->middlewares());
+    }
+
+    public function testTaggedUpcaster(): void
+    {
+        $this->app->tag(DummyUpcaster::class, ['event_sourcing.hydrator.upcaster.before_transform']);
+
+        $person = $this->app->get(Hydrator::class)->hydrate(
+            HydratorPerson::class,
+            ['old_name' => 'John', 'address' => ['city' => 'Berlin']],
+        );
+
+        self::assertEquals(new HydratorPerson('John', new HydratorAddress('Berlin')), $person);
+    }
+
     public function testStackHydratorFallsBackToTheObjectNormalizer(): void
     {
-        $this->setConfig('event-sourcing.hydrator.enabled', true);
-
         $data = $this->app->get(Hydrator::class)->extract(new HydratorPerson('John', new HydratorAddress('Berlin')));
 
         self::assertSame(['name' => 'John', 'address' => ['city' => 'Berlin']], $data);
@@ -73,8 +85,6 @@ final class HydratorTest extends TestCase
 
     public function testStackHydrator(): void
     {
-        $this->setConfig('event-sourcing.hydrator.enabled', true);
-
         self::assertInstanceOf(StackHydrator::class, $this->app->get(Hydrator::class));
         self::assertSame([TransformMiddleware::class], $this->middlewares());
         self::assertFalse($this->builder()->defaultLazy());
@@ -85,7 +95,6 @@ final class HydratorTest extends TestCase
     public function testMetadataCache(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.cache.enabled' => true,
         ]);
 
@@ -95,7 +104,6 @@ final class HydratorTest extends TestCase
     public function testDefaultLazy(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.default_lazy' => true,
         ]);
 
@@ -105,13 +113,12 @@ final class HydratorTest extends TestCase
     public function testCryptography(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.cryptography.enabled' => true,
         ]);
 
         $store = $this->app->get(CipherKeyStore::class);
 
-        self::assertInstanceOf(ExtensionIlluminateCipherKeyStore::class, $store);
+        self::assertInstanceOf(IlluminateCipherKeyStore::class, $store);
         self::assertSame('cryptography_keys', (fn () => $this->tableName)->call($store));
         self::assertInstanceOf(Cryptographer::class, $this->app->get(Cryptographer::class));
         self::assertSame([CryptographyMiddleware::class, TransformMiddleware::class], $this->middlewares());
@@ -120,7 +127,6 @@ final class HydratorTest extends TestCase
     public function testCryptographyTableNameIsConfigurable(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.cryptography.enabled' => true,
             'event-sourcing.hydrator.cryptography.options.table_name' => 'my_keys',
         ]);
@@ -134,14 +140,13 @@ final class HydratorTest extends TestCase
     {
         $this->configureDbal();
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.cryptography.enabled' => true,
             'event-sourcing.hydrator.cryptography.store' => 'dbal',
         ]);
 
-        self::assertInstanceOf(ExtensionDoctrineCipherKeyStore::class, $this->app->get(CipherKeyStore::class));
+        self::assertInstanceOf(DoctrineCipherKeyStore::class, $this->app->get(CipherKeyStore::class));
         self::assertContains(
-            ExtensionDoctrineCipherKeyStore::class,
+            DoctrineCipherKeyStore::class,
             array_map(
                 static fn (object $service) => $service::class,
                 [...$this->app->tagged('event_sourcing.doctrine_schema_configurator')],
@@ -155,30 +160,14 @@ final class HydratorTest extends TestCase
         $this->expectExceptionMessage('Hydrator cryptography store type is unknown.');
 
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.cryptography.enabled' => true,
             'event-sourcing.hydrator.cryptography.store' => 'unknown',
         ]);
     }
 
-    public function testCryptographyDecryptsLegacyDataWhenTheLegacyCryptographyIsEnabled(): void
-    {
-        $this->resetApplicationWithConfig([
-            'event-sourcing.cryptography.enabled' => true,
-            'event-sourcing.hydrator.enabled' => true,
-            'event-sourcing.hydrator.cryptography.enabled' => true,
-        ]);
-
-        self::assertSame(
-            [LegacyCryptographyDecryptMiddleware::class, CryptographyMiddleware::class, TransformMiddleware::class],
-            $this->middlewares(),
-        );
-    }
-
     public function testLifecycle(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.lifecycle.enabled' => true,
         ]);
 
@@ -188,7 +177,6 @@ final class HydratorTest extends TestCase
     public function testExtensionFromConfig(): void
     {
         $this->resetApplicationWithConfig([
-            'event-sourcing.hydrator.enabled' => true,
             'event-sourcing.hydrator.extensions' => [DummyHydratorExtension::class],
         ]);
 
@@ -197,8 +185,6 @@ final class HydratorTest extends TestCase
 
     public function testTaggedExtension(): void
     {
-        $this->setConfig('event-sourcing.hydrator.enabled', true);
-
         $this->app->tag(DummyHydratorExtension::class, ['event_sourcing.hydrator.extension']);
 
         self::assertSame([UpcastMiddleware::class, TransformMiddleware::class], $this->middlewares());

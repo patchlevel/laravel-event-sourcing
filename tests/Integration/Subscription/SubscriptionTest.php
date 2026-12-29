@@ -19,6 +19,13 @@ use Patchlevel\EventSourcing\Repository\DefaultRepositoryManager;
 use Patchlevel\EventSourcing\Serializer\DefaultEventSerializer;
 use Patchlevel\EventSourcing\Subscription\Cleanup\DefaultCleaner;
 use Patchlevel\EventSourcing\Subscription\Engine\CatchUpSubscriptionEngine;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Boot;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Reactivate;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Refresh;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Remove;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Run;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Setup as SetupCommand;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Teardown as TeardownCommand;
 use Patchlevel\EventSourcing\Subscription\Engine\DefaultSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\EventFilteredStoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\GapResolverStoreMessageLoader;
@@ -27,6 +34,7 @@ use Patchlevel\EventSourcing\Subscription\Engine\StoreMessageLoader;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngineCriteria;
 use Patchlevel\EventSourcing\Subscription\Engine\ThrowOnErrorSubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\RetryStrategy\ClockBasedRetryStrategy;
+use Patchlevel\EventSourcing\Subscription\RetryStrategy\RetryStrategyRepository;
 use Patchlevel\EventSourcing\Subscription\RunMode;
 use Patchlevel\EventSourcing\Subscription\Status;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\LookupResolver;
@@ -41,7 +49,8 @@ use Patchlevel\LaravelEventSourcing\Tests\Integration\IntegrationTestCase;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\ErrorProducerSubscriber;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\ErrorProducerWithSelfRecoverySubscriber;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\LookupSubscriber;
-use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\MigrateAggregateToStreamStoreSubscriber;
+use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\MigrateStoreSubscriber;
+use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\PartitionedProfileProjection;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\ProfileNewProjection;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\ProfileProcessor;
 use Patchlevel\LaravelEventSourcing\Tests\Integration\Subscription\Subscriber\ProfileProjection;
@@ -112,11 +121,11 @@ final class SubscriptionTest extends IntegrationTestCase
             $engine->subscriptions(),
         );
 
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
 
         self::assertEquals([], $result->errors);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
 
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -138,7 +147,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create($profileId, 'John');
         $repository->save($profile);
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -167,7 +176,7 @@ final class SubscriptionTest extends IntegrationTestCase
         self::assertSame($profileId->toString(), $result->id);
         self::assertSame('John', $result->name);
 
-        $result = $engine->remove();
+        $result = $engine->execute(new Remove());
         self::assertEquals([], $result->errors);
 
         self::assertEquals(
@@ -229,11 +238,11 @@ final class SubscriptionTest extends IntegrationTestCase
             $engine->subscriptions(),
         );
 
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
 
         self::assertEquals([], $result->errors);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
 
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -255,7 +264,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create($profileId, 'John');
         $repository->save($profile);
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -284,7 +293,7 @@ final class SubscriptionTest extends IntegrationTestCase
         self::assertSame($profileId->toString(), $result->id);
         self::assertSame('John', $result->name);
 
-        $result = $engine->remove();
+        $result = $engine->execute(new Remove());
         self::assertEquals([], $result->errors);
 
         self::assertEquals(
@@ -329,21 +338,21 @@ final class SubscriptionTest extends IntegrationTestCase
         $subscriber = new ErrorProducerSubscriber();
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([$subscriber]),
-            new ClockBasedRetryStrategy(
+            new RetryStrategyRepository(['default' => new ClockBasedRetryStrategy(
                 $clock,
                 ClockBasedRetryStrategy::DEFAULT_BASE_DELAY,
                 ClockBasedRetryStrategy::DEFAULT_DELAY_FACTOR,
                 2,
-            ),
+            )]),
         );
 
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
         self::assertEquals([], $result->errors);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
 
@@ -362,7 +371,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // first run, error
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -381,7 +390,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // second run, time has not passed yet, no retry, no error
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -396,7 +405,7 @@ final class SubscriptionTest extends IntegrationTestCase
         // third run, time has passed, 1. retry, error again
 
         $clock->sleep(5);
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -416,7 +425,7 @@ final class SubscriptionTest extends IntegrationTestCase
         // fourth run, time has passed, 2. retry, max retries reached, failed
 
         $clock->sleep(10);
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -436,7 +445,7 @@ final class SubscriptionTest extends IntegrationTestCase
         // fifth run, time has passed, skip failed subscription
 
         $clock->sleep(20);
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -450,9 +459,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // reactivated subscription
 
-        $engine->reactivate(new SubscriptionEngineCriteria(
-            ids: ['error_producer'],
-        ));
+        $engine->execute(new Reactivate(['error_producer']));
 
         $subscription = self::findSubscription($engine->subscriptions(), 'error_producer');
 
@@ -462,7 +469,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // sixth run, error again
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -484,7 +491,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $clock->sleep(5);
         $subscriber->subscribeError = false;
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -520,18 +527,18 @@ final class SubscriptionTest extends IntegrationTestCase
         $subscriber = new ErrorProducerWithSelfRecoverySubscriber();
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([$subscriber]),
-            new ClockBasedRetryStrategy(
+            new RetryStrategyRepository(['default' => new ClockBasedRetryStrategy(
                 $clock,
                 ClockBasedRetryStrategy::DEFAULT_BASE_DELAY,
                 ClockBasedRetryStrategy::DEFAULT_DELAY_FACTOR,
                 0,
-            ),
+            )]),
         );
 
-        $result = $engine->setup(skipBooting: true);
+        $result = $engine->execute(new SetupCommand(skipBooting: true));
         self::assertEquals([], $result->errors);
 
         // add data
@@ -545,7 +552,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // first run, failed -> self recovery
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -569,7 +576,7 @@ final class SubscriptionTest extends IntegrationTestCase
         // second run, failed -> self recovery failed
 
         $subscriber->onFailedError = true;
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -631,21 +638,21 @@ final class SubscriptionTest extends IntegrationTestCase
         };
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([$subscriber]),
-            new ClockBasedRetryStrategy(
+            new RetryStrategyRepository(['default' => new ClockBasedRetryStrategy(
                 $clock,
                 ClockBasedRetryStrategy::DEFAULT_BASE_DELAY,
                 ClockBasedRetryStrategy::DEFAULT_DELAY_FACTOR,
                 2,
-            ),
+            )]),
         );
 
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
         self::assertEquals([], $result->errors);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
 
@@ -662,7 +669,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         $subscriber->subscribeError = true;
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertCount(1, $result->errors);
@@ -709,7 +716,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         $engine = new CatchUpSubscriptionEngine(
             new DefaultSubscriptionEngine(
-                $store,
+                new StoreMessageLoader($store),
                 $subscriptionStore,
                 $subscriberAccessorRepository,
             ),
@@ -731,7 +738,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create(ProfileId::generate(), 'John');
         $repository->save($profile);
 
-        $engine->run();
+        $engine->execute(new Run());
 
         $subscriptions = $engine->subscriptions();
 
@@ -745,7 +752,7 @@ final class SubscriptionTest extends IntegrationTestCase
         self::assertEquals(Status::Active, $subscription->status());
 
         /** @var list<Message> $messages */
-        $messages = iterator_to_array($store->load());
+        $messages = iterator_to_array($store->load(), false);
 
         self::assertCount(3, $messages);
         self::assertArrayHasKey(2, $messages);
@@ -771,15 +778,15 @@ final class SubscriptionTest extends IntegrationTestCase
         $repository = $manager->get(Profile::class);
 
         $firstEngine = new ThrowOnErrorSubscriptionEngine(new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileProjection($this->projectionConnection)]),
         ));
 
         // Deploy first version
 
-        $firstEngine->setup();
-        $firstEngine->boot();
+        $firstEngine->execute(new SetupCommand());
+        $firstEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -799,7 +806,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create(ProfileId::generate(), 'John');
         $repository->save($profile);
 
-        $firstEngine->run();
+        $firstEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -818,13 +825,13 @@ final class SubscriptionTest extends IntegrationTestCase
         // deploy second version
 
         $secondEngine = new ThrowOnErrorSubscriptionEngine(new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileNewProjection($this->projectionConnection)]),
         ));
 
-        $secondEngine->setup();
-        $secondEngine->boot();
+        $secondEngine->execute(new SetupCommand());
+        $secondEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -850,7 +857,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // switch traffic
 
-        $secondEngine->run();
+        $secondEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -876,7 +883,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // shutdown first version
 
-        $firstEngine->teardown();
+        $firstEngine->execute(new TeardownCommand());
 
         self::assertEquals(
             [
@@ -919,15 +926,15 @@ final class SubscriptionTest extends IntegrationTestCase
 
 
         $firstEngine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileProjection($this->projectionConnection)]),
         );
 
         // Deploy first version
 
-        $firstEngine->setup();
-        $firstEngine->boot();
+        $firstEngine->execute(new SetupCommand());
+        $firstEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -947,7 +954,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create(ProfileId::generate(), 'John');
         $repository->save($profile);
 
-        $firstEngine->run();
+        $firstEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -966,13 +973,13 @@ final class SubscriptionTest extends IntegrationTestCase
         // deploy second version
 
         $secondEngine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileNewProjection($this->projectionConnection)]),
         );
 
-        $secondEngine->setup();
-        $secondEngine->boot();
+        $secondEngine->execute(new SetupCommand());
+        $secondEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -998,7 +1005,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // switch traffic
 
-        $secondEngine->run();
+        $secondEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -1024,8 +1031,8 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // rollback
 
-        $firstEngine->setup();
-        $firstEngine->boot();
+        $firstEngine->execute(new SetupCommand());
+        $firstEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -1051,13 +1058,11 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // reactivating detached subscription
 
-        $firstEngine->reactivate(new SubscriptionEngineCriteria(
-            ids: ['profile_1'],
-        ));
+        $firstEngine->execute(new Reactivate(['profile_1']));
 
         // switch traffic
 
-        $firstEngine->run();
+        $firstEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -1083,7 +1088,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // shutdown second version
 
-        $secondEngine->teardown();
+        $secondEngine->execute(new TeardownCommand());
 
         self::assertEquals(
             [
@@ -1130,7 +1135,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $repository = $manager->get(Profile::class);
 
         $firstEngine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileProjectionWithCleanup($this->projectionConnection)]),
             cleaner: $cleaner,
@@ -1138,8 +1143,8 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // Deploy first version
 
-        $firstEngine->setup();
-        $firstEngine->boot();
+        $firstEngine->execute(new SetupCommand());
+        $firstEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -1160,7 +1165,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create(ProfileId::generate(), 'John');
         $repository->save($profile);
 
-        $firstEngine->run();
+        $firstEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -1180,14 +1185,14 @@ final class SubscriptionTest extends IntegrationTestCase
         // deploy second version
 
         $secondEngine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
             new MetadataSubscriberAccessorRepository([new ProfileNewProjection($this->projectionConnection)]),
             cleaner: $cleaner,
         );
 
-        $secondEngine->setup();
-        $secondEngine->boot();
+        $secondEngine->execute(new SetupCommand());
+        $secondEngine->execute(new Boot());
 
         self::assertEquals(
             [
@@ -1214,7 +1219,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // switch traffic
 
-        $secondEngine->run();
+        $secondEngine->execute(new Run());
 
         self::assertEquals(
             [
@@ -1241,7 +1246,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // shutdown second version (with cleanup)
 
-        $secondEngine->teardown();
+        $secondEngine->execute(new TeardownCommand());
 
         self::assertEquals(
             [
@@ -1283,9 +1288,9 @@ final class SubscriptionTest extends IntegrationTestCase
         $repository = $manager->get(Profile::class);
 
         $engine = new DefaultSubscriptionEngine(
-            $store,
+            new StoreMessageLoader($store),
             $subscriptionStore,
-            new MetadataSubscriberAccessorRepository([new MigrateAggregateToStreamStoreSubscriber($targetStore, $this->projectionConnection)]),
+            new MetadataSubscriberAccessorRepository([new MigrateStoreSubscriber($targetStore, $this->projectionConnection)]),
         );
 
         self::assertEquals(
@@ -1300,7 +1305,7 @@ final class SubscriptionTest extends IntegrationTestCase
             $engine->subscriptions(),
         );
 
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
 
         self::assertEquals([], $result->errors);
 
@@ -1315,7 +1320,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         $repository->save($profile);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
 
         self::assertEquals(1_000, $result->processedMessages);
 
@@ -1337,7 +1342,7 @@ final class SubscriptionTest extends IntegrationTestCase
 
         // target store check
 
-        $result = $engine->remove();
+        $result = $engine->execute(new Remove());
         self::assertEquals([], $result->errors);
 
         self::assertEquals(
@@ -1358,6 +1363,58 @@ final class SubscriptionTest extends IntegrationTestCase
         );
     }
 
+    public function testPartitions(): void
+    {
+        $clock = new FrozenClock(new DateTimeImmutable('2021-01-01T00:00:00'));
+
+        $store = new StreamIlluminateStore(
+            $this->connection,
+            DefaultEventSerializer::createFromPaths([__DIR__ . '/Events']),
+        );
+
+        $subscriptionStore = new IlluminateSubscriptionStore($this->connection, $clock);
+
+        $manager = new DefaultRepositoryManager(new AggregateRootRegistry(['profile' => Profile::class]), $store);
+        $repository = $manager->get(Profile::class);
+
+        $projection = new PartitionedProfileProjection();
+
+        $engine = new CatchUpSubscriptionEngine(new DefaultSubscriptionEngine(
+            new StoreMessageLoader($store),
+            $subscriptionStore,
+            new MetadataSubscriberAccessorRepository([$projection]),
+        ));
+
+        $engine->execute(new SetupCommand(skipBooting: true));
+
+        $healthyId = ProfileId::generate();
+        $healthy = Profile::create($healthyId, 'John');
+        $healthy->changeName('Jane');
+        $repository->save($healthy);
+
+        $brokenId = ProfileId::generate();
+        $repository->save(Profile::create($brokenId, 'broken'));
+
+        $engine->execute(new Run());
+
+        $healthyStream = 'profile-' . $healthyId->toString();
+        $brokenStream = 'profile-' . $brokenId->toString();
+
+        self::assertSame([$healthyStream => ['John', 'Jane']], $projection->processed);
+
+        $main = $subscriptionStore->get('partitioned_profile');
+        self::assertSame(Status::Active, $main->status());
+        self::assertSame(3, $main->position());
+
+        $healthyPartition = $subscriptionStore->get(Subscription::partitionId('partitioned_profile', $healthyStream));
+        self::assertSame(Status::Active, $healthyPartition->status());
+        self::assertSame([], $subscriptionStore->inbox([$healthyPartition->id() => -1], 10));
+
+        $brokenPartition = $subscriptionStore->get(Subscription::partitionId('partitioned_profile', $brokenStream));
+        self::assertSame(Status::Failed, $brokenPartition->status());
+        self::assertSame([$brokenPartition->id() => [3]], $subscriptionStore->inbox([$brokenPartition->id() => -1], 10));
+    }
+
     public function testLookup(): void
     {
         $eventRegistry = (new AttributeEventRegistryFactory())->create([__DIR__ . '/Events']);
@@ -1376,6 +1433,12 @@ final class SubscriptionTest extends IntegrationTestCase
             [
                 new LookupSubscriber($this->projectionConnection),
             ],
+        );
+
+        $engine = new DefaultSubscriptionEngine(
+            new StoreMessageLoader($store),
+            $subscriptionStore,
+            $subscriberRepository,
             argumentResolvers: [
                 new LookupResolver(
                     $store,
@@ -1384,17 +1447,11 @@ final class SubscriptionTest extends IntegrationTestCase
             ],
         );
 
-        $engine = new DefaultSubscriptionEngine(
-            new StoreMessageLoader($store),
-            $subscriptionStore,
-            $subscriberRepository,
-        );
-
-        $result = $engine->setup();
+        $result = $engine->execute(new SetupCommand());
 
         self::assertEquals([], $result->errors);
 
-        $result = $engine->boot();
+        $result = $engine->execute(new Boot());
 
         self::assertEquals(0, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -1403,7 +1460,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile = Profile::create($profileId, 'John');
         $repository->save($profile);
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(1, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -1419,7 +1476,7 @@ final class SubscriptionTest extends IntegrationTestCase
         $profile->promoteToAdmin();
         $repository->save($profile);
 
-        $result = $engine->run();
+        $result = $engine->execute(new Run());
 
         self::assertEquals(2, $result->processedMessages);
         self::assertEquals([], $result->errors);
@@ -1463,7 +1520,7 @@ final class SubscriptionTest extends IntegrationTestCase
             $subscriberRepository,
         );
 
-        $engine->setup();
+        $engine->execute(new SetupCommand());
 
         $subscriptions = $engine->subscriptions();
         self::assertCount(1, $subscriptions);
@@ -1484,7 +1541,7 @@ final class SubscriptionTest extends IntegrationTestCase
             $newSubscriberRepository,
         );
 
-        $engine->refresh();
+        $engine->execute(new Refresh());
 
         $subscriptions = $engine->subscriptions();
         self::assertCount(1, $subscriptions);

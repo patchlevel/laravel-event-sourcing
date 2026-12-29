@@ -8,8 +8,10 @@ use Closure;
 use Illuminate\Http\Request;
 use Patchlevel\EventSourcing\Metadata\Subscriber\AttributeSubscriberMetadataFactory;
 use Patchlevel\EventSourcing\Metadata\Subscriber\SubscriberMetadataFactory;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Boot;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Remove;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Setup;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
-use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngineCriteria;
 use Patchlevel\EventSourcing\Subscription\RunMode;
 use ReflectionClass;
 use Symfony\Component\HttpFoundation\Response;
@@ -59,11 +61,9 @@ final class SubscriptionRebuildAfterFileChangeMiddleware
             $cacheData[$metadata->id] = $currentModified;
         }
 
-        $criteria = new SubscriptionEngineCriteria($toRemove);
-
-        $this->subscriptionEngine->remove($criteria);
-        $this->subscriptionEngine->setup($criteria);
-        $this->subscriptionEngine->boot($criteria);
+        $this->subscriptionEngine->execute(new Remove($toRemove));
+        $this->subscriptionEngine->execute(new Setup($toRemove));
+        $this->subscriptionEngine->execute(new Boot($toRemove));
 
         foreach ($cacheData as $id => $lastModified) {
             cache()->put($id, $lastModified);

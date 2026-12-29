@@ -6,9 +6,9 @@ namespace Patchlevel\LaravelEventSourcing\Facade;
 
 use Illuminate\Support\Facades\Facade;
 use Patchlevel\EventSourcing\Message\Message;
+use Patchlevel\EventSourcing\Message\Stream;
 use Patchlevel\EventSourcing\Store\Criteria\Criteria;
 use Patchlevel\EventSourcing\Store\Store as EventSourcingStore;
-use Patchlevel\EventSourcing\Store\Stream;
 
 /**
  * @method static Stream load(Criteria|null $criteria = null, int|null $limit = null, int|null $offset = null, bool $backwards = false)

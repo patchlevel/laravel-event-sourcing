@@ -6,6 +6,7 @@ namespace Patchlevel\LaravelEventSourcing\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Patchlevel\EventSourcing\Subscription\Engine\Command\Setup;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngine;
 use Patchlevel\EventSourcing\Subscription\Engine\SubscriptionEngineCriteria;
 use Patchlevel\EventSourcing\Subscription\Status;
@@ -44,10 +45,7 @@ final class AutoSetupMiddleware
             $ids[] = $subscription->id();
         }
 
-        $this->subscriptionEngine->setup(
-            new SubscriptionEngineCriteria($ids),
-            true,
-        );
+        $this->subscriptionEngine->execute(new Setup($ids, skipBooting: true));
 
         return $next($request);
     }

@@ -2,13 +2,13 @@
 
 namespace Patchlevel\LaravelEventSourcing\Tests\Fixtures;
 
-use Patchlevel\EventSourcing\Message\Message;
 use Patchlevel\EventSourcing\Metadata\Subscriber\ArgumentMetadata;
 use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\ArgumentResolver;
+use Patchlevel\EventSourcing\Subscription\Subscriber\ArgumentResolver\ArgumentResolverContext;
 
 class DummyArgumentResolver implements ArgumentResolver
 {
-    public function resolve(ArgumentMetadata $argument, Message $message): mixed
+    public function resolve(ArgumentMetadata $argument, ArgumentResolverContext $context): mixed
     {
         return null;
     }
