@@ -631,6 +631,82 @@ These names are reserved for the options on a queued command, so don't use them 
 
 The queue is only available for the default command bus.
 
+#### Repeated Commands
+
+A queue delivers a job at least once, so a queued command can be handled more than once. This happens if something fails
+after the events were stored: the worker is killed before it removes the job, or a synchronous listener or subscriber
+throws an exception. The job is then retried if `tries` allows it, or later by hand with `php artisan queue:retry`,
+and the events are recorded again.
+
+If this is a problem for a command, give it a unique reference and let the aggregate ignore the ones it already knows.
+
+```php
+namespace App\Account\Domain;
+
+use App\Account\Domain\Command\Deposit;
+use App\Account\Domain\Event\MoneyDeposited;
+use Patchlevel\EventSourcing\Attribute\Aggregate;
+use Patchlevel\EventSourcing\Attribute\Apply;
+use Patchlevel\EventSourcing\Attribute\Handle;
+use Patchlevel\EventSourcing\Attribute\Id;
+use Patchlevel\LaravelEventSourcing\AggregateRoot;
+
+#[Aggregate('account')]
+final class Account extends AggregateRoot
+{
+    #[Id]
+    private AccountId $id;
+    /** @var array<string, true> */
+    private array $references = [];
+
+    #[Handle]
+    public function deposit(Deposit $command): void
+    {
+        if (isset($this->references[$command->reference])) {
+            return;
+        }
+
+        $this->recordThat(new MoneyDeposited($this->id, $command->amount, $command->reference));
+    }
+
+    #[Apply]
+    protected function applyMoneyDeposited(MoneyDeposited $event): void
+    {
+        $this->references[$event->reference] = true;
+    }
+}
+```
+#### Commands in a Transaction
+
+With the `database` queue connection the job is written with the same database connection as the events, so both are
+stored or rolled back together. With any other queue connection, e.g. `redis` or `sqs`, the job is pushed right away,
+even if your database transaction is still open. The worker can then handle the command before the transaction is
+committed and does not find the aggregate, and it handles the command even if the transaction is rolled back.
+
+If you dispatch commands within a transaction, let laravel push the job after the commit. Either for a single command
+with `ShouldQueueAfterCommit`, or for all jobs of the queue connection in `config/queue.php`:
+
+```php
+return [
+    'connections' => [
+        'redis' => [
+            'driver' => 'redis',
+            'after_commit' => true,
+        ],
+    ],
+];
+```
+#### Multiple Workers
+
+If multiple workers handle commands for the same aggregate at the same time, only one of them can store its events.
+The others fail with `AggregateOutdated`. Nothing was stored in this case, so they can safely be retried.
+Mark these commands with the `#[InstantRetry]` attribute, it is not applied without it.
+
+:::tip
+With many commands for the same aggregate the instant retries can be used up as well. Set `tries` and `backoff` for these
+commands, or put them on a queue of their own that is handled by a single worker.
+:::
+
 ### Custom Command Bus
 
 You can also provide your own command bus. The service has to implement
