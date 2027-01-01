@@ -522,34 +522,223 @@ You can enable the command bus integration to use your aggregates as command han
 
 ```php
 return [
-    'subscription' => [
-        'command_bus' => ['enabled' => true],
-    ],
+    'command_bus' => ['enabled' => true],
 ];
 ```
-For now, we *do not* provide a laravel/queue integration, but we are open for suggestions.
-
 :::note
 You can find out more about the command bus and the aggregate handlers [here](/docs/event-sourcing/latest/command-bus).
 :::
 
+### Patchlevel (Default) Command Bus
+
+By default our own synchronous command bus is used. It resolves the aggregate handlers itself
+and handles every command in the current process.
+
+```php
+return [
+    'command_bus' => [
+        'enabled' => true,
+        'type' => 'default',
+    ],
+];
+```
+### Queued Commands
+
+Commands can also be handled in the background by a [laravel queue worker](https://laravel.com/docs/queues).
+Enable the queue and mark the commands that should be queued with `Illuminate\Contracts\Queue\ShouldQueue`.
+
+```php
+return [
+    'command_bus' => [
+        'enabled' => true,
+        'queue' => [
+            'enabled' => true,
+            'connection' => 'redis',
+            'queue' => 'commands',
+        ],
+    ],
+];
+```
+```php
+namespace App\Profile\Domain\Command;
+
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Patchlevel\EventSourcing\Attribute\Id;
+
+final class ChangeName implements ShouldQueue
+{
+    public function __construct(
+        #[Id]
+        public readonly ProfileId $id,
+        public readonly string $name,
+    ) {
+    }
+}
+```
+You still dispatch the command with our command bus. A queued command is wrapped in a job and pushed to the queue,
+every other command is handled in the current process like before. The handler is looked up before the command is
+pushed, so a command without a handler is reported right away and does not end up as a failed job.
+
+The job is handled by the usual laravel worker, which hands the command to our synchronous command bus.
+
+```bash
+php artisan queue:work redis --queue=commands
+```
+The aggregate handlers are not registered on the laravel bus, so commands, queries and events never share one handler
+map. This also means that `Bus::dispatch()` and the `Dispatchable` trait do not reach your aggregates.
+
+:::warning
+A queued command is transported with the php serializer, like every other laravel job,
+so the command and everything it holds has to be serializable.
+:::
+
+:::note
+The [instant retry](#instant-retry) does not apply to queued commands. It only prevents the race in a synchronous
+process, a queue has better options for that: configure the retries and failures of the job with `--tries` and
+`--backoff` or on the command.
+:::
+
+The command is configured like any other laravel job, its options win over the config and the worker.
+
+```php
+namespace App\Profile\Domain\Command;
+
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
+use Illuminate\Contracts\Queue\ShouldQueueAfterCommit;
+use Patchlevel\EventSourcing\Attribute\Id;
+
+final class ChangeEmail implements ShouldQueueAfterCommit, ShouldBeEncrypted
+{
+    public string $queue = 'profile';
+    public int $tries = 3;
+
+    public function __construct(
+        #[Id]
+        public readonly ProfileId $id,
+        public readonly string $email,
+    ) {
+    }
+}
+```
+Supported are `connection`, `queue`, `delay`, `tries`, `backoff`, `maxExceptions`, `timeout`, `failOnTimeout`,
+`retryUntil`, `afterCommit` and `middleware`, as a property, as a method or as an attribute like `#[Tries(3)]`
+where laravel allows it, and the interfaces `ShouldQueueAfterCommit` and `ShouldBeEncrypted`.
+`ShouldBeUnique` is not supported.
+
+:::warning
+These names are reserved for the options on a queued command, so don't use them for the data of the command.
+:::
+
+The queue is only available for the default command bus.
+
+#### Repeated Commands
+
+A queue delivers a job at least once, so a queued command can be handled more than once. This happens if something fails
+after the events were stored: the worker is killed before it removes the job, or a synchronous listener or subscriber
+throws an exception. The job is then retried if `tries` allows it, or later by hand with `php artisan queue:retry`,
+and the events are recorded again.
+
+If this is a problem for a command, give it a unique reference and let the aggregate ignore the ones it already knows.
+
+```php
+namespace App\Account\Domain;
+
+use App\Account\Domain\Command\Deposit;
+use App\Account\Domain\Event\MoneyDeposited;
+use Patchlevel\EventSourcing\Attribute\Aggregate;
+use Patchlevel\EventSourcing\Attribute\Apply;
+use Patchlevel\EventSourcing\Attribute\Handle;
+use Patchlevel\EventSourcing\Attribute\Id;
+use Patchlevel\LaravelEventSourcing\AggregateRoot;
+
+#[Aggregate('account')]
+final class Account extends AggregateRoot
+{
+    #[Id]
+    private AccountId $id;
+    /** @var array<string, true> */
+    private array $references = [];
+
+    #[Handle]
+    public function deposit(Deposit $command): void
+    {
+        if (isset($this->references[$command->reference])) {
+            return;
+        }
+
+        $this->recordThat(new MoneyDeposited($this->id, $command->amount, $command->reference));
+    }
+
+    #[Apply]
+    protected function applyMoneyDeposited(MoneyDeposited $event): void
+    {
+        $this->references[$event->reference] = true;
+    }
+}
+```
+#### Commands in a Transaction
+
+With the `database` queue connection the job is written with the same database connection as the events, so both are
+stored or rolled back together. With any other queue connection, e.g. `redis` or `sqs`, the job is pushed right away,
+even if your database transaction is still open. The worker can then handle the command before the transaction is
+committed and does not find the aggregate, and it handles the command even if the transaction is rolled back.
+
+If you dispatch commands within a transaction, let laravel push the job after the commit. Either for a single command
+with `ShouldQueueAfterCommit`, or for all jobs of the queue connection in `config/queue.php`:
+
+```php
+return [
+    'connections' => [
+        'redis' => [
+            'driver' => 'redis',
+            'after_commit' => true,
+        ],
+    ],
+];
+```
+#### Multiple Workers
+
+If multiple workers handle commands for the same aggregate at the same time, only one of them can store its events.
+The others fail with `AggregateOutdated`. Nothing was stored in this case, so they can safely be retried.
+Set `tries` and `backoff` for these commands, the worker tries a job only once by default.
+
+:::tip
+With many commands for the same aggregate you can also put them on a queue of their own that is handled by a single
+worker, then there is no conflict between them.
+:::
+
+### Custom Command Bus
+
+You can also provide your own command bus. The service has to implement
+`Patchlevel\EventSourcing\CommandBus\CommandBus`.
+
+```php
+use App\CommandBus\MyCommandBus;
+
+return [
+    'command_bus' => [
+        'enabled' => true,
+        'type' => 'custom',
+        'service' => MyCommandBus::class,
+    ],
+];
+```
 ### Instant Retry
 
 You can define the default instant retry configuration for the command bus.
 This will be used if you don't define a retry configuration for a specific command.
+It only applies to commands that are handled in the current process, not to [queued commands](#queued-commands).
 
 ```php
 use Patchlevel\EventSourcing\Repository\AggregateOutdated;
 
 return [
-    'subscription' => [
-        'command_bus' => [
-            'enabled' => true,
-            'instant_retry' => [
-                'default_max_retries' => 3,
-                'default_exceptions' => [
-                    AggregateOutdated::class,
-                ],
+    'command_bus' => [
+        'enabled' => true,
+        'instant_retry' => [
+            'max_retries' => 3,
+            'exceptions' => [
+                AggregateOutdated::class,
             ],
         ],
     ],
@@ -565,33 +754,168 @@ You can enable the query bus integration to use queries to retrieve data from yo
 
 ```php
 return [
-    'subscription' => [
-        'query_bus' => ['enabled' => true],
-    ],
+    'query_bus' => ['enabled' => true],
 ];
 ```
-For now, we *do not* provide a laravel/queue integration, but we are open for suggestions.
-
 :::note
 You can find out more about the query bus [here](/docs/event-sourcing/latest/query-bus).
 :::
 
-## Event Bus
+### Patchlevel (Default) Query Bus
 
-You can enable the event bus to listen for events and messages synchronously.
-The subscription engine is highly recommended to use instead of the event bus.
+By default our own synchronous query bus is used. A query always needs its result,
+so it is always handled in the current process.
 
 ```php
 return [
-    'subscription' => [
-        'event_bus' => ['enabled' => true],
+    'query_bus' => [
+        'enabled' => true,
+        'type' => 'default',
     ],
+];
+```
+### Custom Query Bus
+
+The service has to implement `Patchlevel\EventSourcing\QueryBus\QueryBus`.
+
+```php
+use App\QueryBus\MyQueryBus;
+
+return [
+    'query_bus' => [
+        'enabled' => true,
+        'type' => 'custom',
+        'service' => MyQueryBus::class,
+    ],
+];
+```
+## Event Bus
+
+:::warning
+Use the [subscription engine](/docs/event-sourcing/latest/subscription) to react to events, not the event bus.
+Every subscription remembers its position in the event store: no event is lost, a failed subscriber is retried
+and a new subscriber catches up from the first event. The event bus offers none of that.
+It is disabled by default and only still part of the library, because many know the concept from elsewhere.
+:::
+
+If you want to use it anyway, you can enable the event bus.
+The listeners are then called synchronously, right after the events were stored.
+
+```php
+return [
+    'event_bus' => ['enabled' => true],
 ];
 ```
 :::note
 Default is the patchlevel [event bus](/docs/event-sourcing/latest/event-bus).
 :::
 
+### Patchlevel (Default) Event Bus
+
+Our own event bus calls the listeners that are marked with the `#[Subscribe]` attribute.
+
+```php
+return [
+    'event_bus' => [
+        'enabled' => true,
+        'type' => 'default',
+    ],
+];
+```
+### Laravel Event Bus
+
+You can also push the messages through the laravel event dispatcher.
+
+```php
+return [
+    'event_bus' => [
+        'enabled' => true,
+        'type' => 'illuminate',
+    ],
+];
+```
+Since the event bus was replaced, our own attributes no longer work. The message is dispatched
+under the name of the concrete event class, so you can listen for the event you care about and
+still get the message with all its headers.
+
+```php
+use Illuminate\Support\Facades\Event;
+use Patchlevel\EventSourcing\Message\Message;
+
+Event::listen(
+    ProfileCreated::class,
+    static function (ProfileCreated $event, Message $message): void {
+        // ...
+    },
+);
+```
+### Queued Listeners
+
+A listener that implements `Illuminate\Contracts\Queue\ShouldQueue` is handled by a worker, like every other
+[queued laravel listener](https://laravel.com/docs/events#queued-event-listeners). The other listeners of the same
+event are still called in the current process.
+
+```php
+namespace App\Profile\Listener;
+
+use Illuminate\Contracts\Queue\ShouldQueue;
+use Patchlevel\EventSourcing\Message\Message;
+
+final class SendWelcomeMail implements ShouldQueue
+{
+    public string $queue = 'mails';
+
+    public function handle(ProfileCreated $event, Message $message): void
+    {
+        // ...
+    }
+}
+```
+Connection, queue, retries and failures are configured on the listener, as laravel describes it.
+
+If the event implements `Illuminate\Contracts\Events\ShouldDispatchAfterCommit`, all its listeners are called after the
+open database transaction is committed, and not at all if it is rolled back.
+
+:::warning
+The event and the message are transported with the php serializer, so your events and headers have to be
+serializable.
+:::
+
+Queued listeners are fire and forget: they are pushed after the events were stored, and there is no guarantee that
+they reach the queue.
+
+* With the `database` queue connection the jobs are written with the same database connection as the events.
+  Inside a transaction both are stored or rolled back together.
+* With any other queue connection, e.g. `redis` or `sqs`, the event store and the queue are two separate systems.
+  If pushing fails or the process dies after the events were stored, the listener is never called.
+  And if you save inside a transaction that is rolled back afterwards, the listener was already queued
+  for events that were never stored.
+
+This is known as the dual write problem. The usual solution is an outbox: the messages are stored in the same
+transaction as the events and a separate process pushes them to the queue afterwards. We don't ship an outbox for the
+event bus on purpose, reliable delivery is the job of the bus or queue you use.
+
+:::tip
+If you need to reliably react to events, use the [subscription engine](/docs/event-sourcing/latest/subscription)
+instead. The event store is the outbox there: every subscription remembers its position and continues where it
+stopped, so no event is lost. If you want to hand events over to a queue, do it in a processor.
+:::
+
+### Custom Event Bus
+
+The service has to implement `Patchlevel\EventSourcing\EventBus\EventBus`.
+
+```php
+use App\EventBus\MyEventBus;
+
+return [
+    'event_bus' => [
+        'enabled' => true,
+        'type' => 'custom',
+        'service' => MyEventBus::class,
+    ],
+];
+```
 ## Snapshot
 
 You only need to tell the aggregate that it should use this snapshot store.
